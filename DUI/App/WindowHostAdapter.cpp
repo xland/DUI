@@ -26,6 +26,8 @@ LPCWSTR ToWinCursor(dui::Cursor c) {
     case dui::Cursor::SizeAll:    return IDC_SIZEALL;
     case dui::Cursor::SizeWE:     return IDC_SIZEWE;
     case dui::Cursor::SizeNS:     return IDC_SIZENS;
+    case dui::Cursor::SizeNWSE:   return IDC_SIZENWSE;
+    case dui::Cursor::SizeNESW:   return IDC_SIZENESW;
     case dui::Cursor::NotAllowed: return IDC_NO;
     case dui::Cursor::Help:       return IDC_HELP;
     default:                      return IDC_ARROW;
@@ -75,6 +77,9 @@ void WindowHostAdapter::OnDpiChanged(float newScale, const Rect& suggestedDip,
                 clientDipChanged ? "layout invalidated" : "repaint only");
     if (clientDipChanged) window_.Root()->InvalidateLayout();
     else window_.Root()->InvalidatePaint();
+    // SetWindowPos 已同步派发完 WM_SIZE，整窗物理尺寸是新的；区域按新 scale
+    // 重建后再交给业务钩子（业务可在 OnDpiChanged 里改形状或读新区域）。
+    window_.RefreshRegion();
     window_.OnDpiChanged(DpiChanged{oldScale, newScale, suggestedDip});
     // §4-7：重算鼠标当前位置（物理 → DIP），避免 hover 状态错位
     const HWND hwnd = static_cast<HWND>(window_.NativeHandle());
@@ -318,6 +323,7 @@ void WindowHostAdapter::OnTimer(uintptr_t id) {
 
 void WindowHostAdapter::OnResized() {
     window_.Root()->InvalidateLayout();   // 客户区尺寸变化 → 重排
+    window_.RefreshRegion();              // 区域是物理像素：尺寸变化必须重建
     // 拖拽边框期间 Windows 在模态循环里连续派发 WM_SIZE，主消息循环被挂起，
     // framePending 要等拖拽结束才被消费 —— 帧必须就地渲染，内容才能实时变化。
     // 但建窗时的 SetWindowPos 也同步派发 WM_SIZE，那时 Device 尚未 Init，

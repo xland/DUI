@@ -118,6 +118,114 @@ void Window::SetExcludeFromCapture(bool on) {
     if (native != nullptr) native->SetExcludeFromCapture(on);
 }
 
+// ---- 窗口区域（SetWindowRgn）----------------------------------------------
+namespace {
+
+// SetWindowRgn 吃的是物理像素、窗口左上角为原点；几何由调用方以 DIP 给出，
+// 重建时统一换算。
+int ToPx(float dip, float scale) {
+    return static_cast<int>(dip * scale + 0.5f);
+}
+
+// SetWindowRgn 成功后区域归系统所有（窗口销毁 / 下次 SetWindowRgn 时回收），
+// 失败时系统未接管，必须由创建者删掉。
+void ApplyRegion(HWND hwnd, HRGN rgn) {
+    if (::SetWindowRgn(hwnd, rgn, TRUE) == FALSE && rgn != nullptr) {
+        ::DeleteObject(rgn);
+    }
+}
+
+}  // namespace
+
+void Window::RefreshRegion() {
+    const HWND hwnd = NativeHandle();
+    if (hwnd == nullptr || regionKind_ == RegionKind::Manual) return;
+    if (regionKind_ == RegionKind::None) {
+        ::SetWindowRgn(hwnd, nullptr, TRUE);   // 恢复矩形窗口
+        return;
+    }
+
+    const float scale = scale_;
+    HRGN rgn = nullptr;
+    switch (regionKind_) {
+    case RegionKind::Rect:
+    case RegionKind::RoundRect:
+    case RegionKind::Ellipse: {
+        const int x = ToPx(regionRect_.x, scale);
+        const int y = ToPx(regionRect_.y, scale);
+        const int w = ToPx(regionRect_.w, scale);
+        const int h = ToPx(regionRect_.h, scale);
+        if (w <= 0 || h <= 0) return;   // 空区域：保留当前形状
+        if (regionKind_ == RegionKind::Rect) {
+            rgn = ::CreateRectRgn(x, y, x + w, y + h);
+        } else if (regionKind_ == RegionKind::Ellipse) {
+            rgn = ::CreateEllipticRgn(x, y, x + w, y + h);
+        } else {
+            int radius = ToPx(regionRadiusDip_, scale);
+            if (radius < 1) radius = 1;   // GDI 不接受 0 圆角
+            if (radius > w) radius = w;   // 夹紧，避免圆角椭圆超过矩形
+            if (radius > h) radius = h;
+            rgn = ::CreateRoundRectRgn(x, y, x + w, y + h, radius, radius);
+        }
+        break;
+    }
+    case RegionKind::Polygon: {
+        std::vector<POINT> pts;
+        pts.reserve(regionPoints_.size());
+        for (const Vec2& p : regionPoints_) {
+            pts.push_back({ToPx(p.x, scale), ToPx(p.y, scale)});
+        }
+        rgn = ::CreatePolygonRgn(pts.data(), static_cast<int>(pts.size()), ALTERNATE);
+        break;
+    }
+    default:
+        break;
+    }
+    if (rgn == nullptr) return;   // 创建失败：保留当前区域
+    ApplyRegion(hwnd, rgn);
+}
+
+void Window::SetRectRegion(Rect r) {
+    regionKind_ = RegionKind::Rect;
+    regionRect_ = r;
+    RefreshRegion();
+}
+
+void Window::SetRoundRectRegion(Rect r, float radiusDip) {
+    regionKind_ = RegionKind::RoundRect;
+    regionRect_ = r;
+    regionRadiusDip_ = radiusDip;
+    RefreshRegion();
+}
+
+void Window::SetEllipseRegion(Rect r) {
+    regionKind_ = RegionKind::Ellipse;
+    regionRect_ = r;
+    RefreshRegion();
+}
+
+void Window::SetPolygonRegion(const std::vector<Vec2>& ptsDip) {
+    if (ptsDip.empty()) return;
+    regionPoints_ = ptsDip;
+    regionKind_ = RegionKind::Polygon;
+    RefreshRegion();
+}
+
+void Window::ClearRegion() {
+    regionKind_ = RegionKind::None;
+    RefreshRegion();
+}
+
+void Window::SetRegion(HRGN rgn) {
+    regionKind_ = RegionKind::Manual;
+    const HWND hwnd = NativeHandle();
+    if (hwnd == nullptr) {
+        if (rgn != nullptr) ::DeleteObject(rgn);   // 系统不会接管，自己回收
+        return;
+    }
+    ApplyRegion(hwnd, rgn);
+}
+
 void Window::FlashFrame(bool on, unsigned count, unsigned intervalMs) {
     auto* native = static_cast<NativeWindow*>(native_);
     if (native != nullptr) native->FlashFrame(on, count, intervalMs);

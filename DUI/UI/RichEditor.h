@@ -23,12 +23,20 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "UI/RichDoc.h"
 #include "UI/RichDocEditor.h"
 #include "UI/Panel.h"
 
 namespace dui {
+
+namespace richtext {
+// 解码 data:image/...;base64,... 为原始图片字节；非 data URI 返回 false。
+bool DecodeImageDataUri(const String& src, std::vector<uint8_t>& bytes);
+// 本地绝对路径 → file:// URI；失败返回空串（Windows 路径，支持 UNC）。
+String MakeFileUri(const String& localPath);
+}
 
 class RichEditor : public Panel {
 public:
@@ -40,10 +48,17 @@ public:
     const richtext::RichDoc& Doc() const noexcept;
 
     // 在当前光标处插入图片块（保留撤销栈与光标，不走 SetDoc）。imagePath 是
-    // 图像文件路径（或 data:image/...;base64,），尺寸由框架按图像自然尺寸决定
+    // 本地图像路径或 data:image/...;base64,；裸路径会自动写成 file:// URI，
+    // 文档格式不接受裸绝对路径。尺寸由框架按图像自然尺寸决定
     // （W×H 留 0 → 排版时按纹理比例自动定盒）。插入后光标落在图后。
     // 返回 false：路径为空 / 文档无可用文本块。撤销可用 Ctrl+Z。
     bool InsertImage(const String& imagePath);
+
+    // 图片持久化钩子：所有图片插入（工具栏/粘贴/拖放）在写入文档前都先过这里。
+    // 入参是原始 src（本地路径或 data URI），返回最终 src；返回空串取消该图片。
+    // 典型用法：把图片字节保存到应用数据目录后返回 file:// URI。
+    using ImageSrcMapper = std::function<String(const String& src)>;
+    void SetImageSrcMapper(ImageSrcMapper fn);
 
     // 对当前选区切换行内样式（保留撤销栈与光标，不走 SetDoc）。
     // 选区样式全部已开启 → 关闭；否则 → 开启。无选区 / 不可编辑时返回 false。
@@ -52,6 +67,10 @@ public:
     bool ToggleItalic();
     bool ToggleUnderline();
     bool ToggleStrike();
+
+    // 把选区覆盖的连续段落整块转成列表项；跨代码块 / 图片 / 嵌套列表时不处理。
+    // 转换后选区保留在这些列表项上，可一次撤销。
+    bool MakeList(richtext::ListType type = richtext::ListType::Unordered);
 
     // 当前光标处 / 当前选区的生效行内样式。无选区时取光标所在 run；
     // 有选区时跨 run 合并：全开 = On、全关 = Off、不一致 = Mixed。
@@ -75,6 +94,7 @@ protected:
     void OnPaint(graphics::Painter& p, const StyleContext& ctx, float scale) override;
     void PaintOverlay(graphics::Painter& p, float scale) override;
     bool ContentClipRect(Rect& out) const override;
+    bool ClampScrollCrossAxis() const noexcept override { return true; }
 
     // ---- 编辑相关钩子（Element 契约）----
     void OnFocusChanged(bool focused) override;
@@ -99,6 +119,7 @@ private:
     Vec2 ContentOrigin() const;            // 内容盒左上（绝对 DIP）
     void RevealCaret();                    // 光标跟随：让外层 Scroller 滚到可见
     void NotifyActiveStylesChanged();
+    void UpdateResizeCursor(int corner);   // -1 = 不在手柄上，恢复 I-beam
 
     std::function<void(richtext::InlineStyleState)> onActiveStylesChanged_;
     richtext::InlineStyleState lastActiveStyles_{};

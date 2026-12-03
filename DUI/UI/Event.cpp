@@ -198,6 +198,27 @@ Vec2 ClientToLocal(Element* e, const Vec2& clientPt) {
     return pt;
 }
 
+// ClientToLocal 的逆变换：沿 e → 根逐层还原。离开滚动容器子项时先减去滚动偏移，
+// 再按祖先 transform 正向映射回客户区。
+Vec2 LocalToClient(Element* e, const Vec2& localPt) {
+    if (e == nullptr) return localPt;
+    static std::vector<Element*> chain;
+    chain.clear();
+    for (Element* p = e; p != nullptr; p = p->Parent()) chain.push_back(p);
+    Vec2 pt = localPt;
+    for (size_t i = 0; i < chain.size(); ++i) {
+        Element* c = chain[i];
+        if (c->GetKind() == Kind::Scroller && i > 0) {
+            const Vec2 off = static_cast<Scroller*>(c)->ScrollOffset();
+            pt = Vec2{pt.x - off.x, pt.y - off.y};
+        }
+        const Transform2D t = ElementTransform(c);
+        if (!t.IsInvertible()) continue;
+        pt = t.Apply(pt);
+    }
+    return pt;
+}
+
 // 沿祖先链找最近的滚动容器（滚轮事件的路由目标）
 Scroller* FindScroller(Element* e) {
     for (Element* p = e; p != nullptr; p = p->Parent()) {

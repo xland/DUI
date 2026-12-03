@@ -15,6 +15,7 @@
 #include "UI/RichEditor.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "Core/Clipboard.h"
@@ -26,6 +27,10 @@
 #include "UI/UI.h"
 
 #include <unordered_map>
+
+#include <shlwapi.h>   // PathCreateFromUrlW（file:// → 本地路径）
+// 系统库用 #pragma comment(lib) 随本编译单元携带，不改根目录 DUI.props
+#pragma comment(lib, "shlwapi.lib")
 
 namespace dui {
 namespace {
@@ -47,6 +52,8 @@ constexpr float kCodeScale = 0.9f;
 constexpr float kCodePadding = 10.f;
 constexpr float kLineNumberWidth = 30.f;
 constexpr float kImageRatio = 0.5625f;   // 图片无尺寸且解码失败时占位框的宽高比（16:9）
+constexpr float kImageHandleVisual = 8.f;
+constexpr float kImageHandleHit = 10.f;
 constexpr float kNoWrapWidth = 1e6f;     // 不折行（DWrite 需要有限宽）
 
 constexpr Color kCodeBackground = 0xFFF6F7F8;
@@ -102,6 +109,20 @@ Rect OffsetRect(const Rect& r, Vec2 offset) noexcept {
     return Rect{r.x + offset.x, r.y + offset.y, r.w, r.h};
 }
 
+// corner: 0=左上 1=右上 2=右下 3=左下
+Vec2 ImageHandlePos(const Rect& box, int corner) noexcept {
+    switch (corner) {
+    case 0: return Vec2{box.x, box.y};
+    case 1: return Vec2{box.Right(), box.y};
+    case 2: return Vec2{box.Right(), box.Bottom()};
+    default: return Vec2{box.x, box.Bottom()};
+    }
+}
+
+bool PointInRect(const Rect& r, Vec2 p) noexcept {
+    return p.x >= r.x && p.x <= r.Right() && p.y >= r.y && p.y <= r.Bottom();
+}
+
 // base64 解码（RFC 4648 标准字母表；'=' 与空白跳过）—— data URI 图片用
 size_t DecodeBase64(const wchar_t* s, size_t count, std::vector<uint8_t>& out) {
     auto Digit = [](wchar_t ch) -> int {
@@ -150,6 +171,100 @@ String EncodeBase64(const uint8_t* data, size_t size) {
 // 图像字节 → data URI（data URI 的 base64 是 ASCII，逐字符转宽字符）
 String PngToDataUri(const std::vector<uint8_t>& png) {
     return L"data:image/png;base64," + EncodeBase64(png.data(), png.size());
+}
+
+// ---- 图片 src 的 URI 语义 ----
+// 文档里只允许两种 src：data:image/...;base64,...（自包含）、file://...（绝对文件引用）。
+// 裸路径在写入文档前由 NormalizeImageSrc 升级为 file://，解析时不再接受。
+//   · data:   key = 原 src，path 空（走内存解码）
+//   · file:   key = 规范化的绝对路径（大小写不敏感）
+//   · 其他 scheme / 裸路径 / 非法 file URI → 负缓存占位框
+struct ImageSrc {
+    bool  isData = false;    // data URI
+    bool  valid = false;     // 是否允许解码（false → 负缓存占位）
+    String key;              // 缓存 key
+    String path;             // 本地文件路径（isData 时为空）
+};
+
+// 本地路径转绝对路径（GetFullPathNameW 不检查存在性）。
+bool FullLocalPath(const wchar_t* in, String& out) {
+    const DWORD need = ::GetFullPathNameW(in, 0, nullptr, nullptr);
+    if (need == 0) return false;
+    std::vector<wchar_t> buf(need);
+    if (::GetFullPathNameW(in, need, buf.data(), nullptr) == 0) return false;
+    out.assign(buf.data());
+    return true;
+}
+
+// 缓存 key 用小写绝对路径（Windows 文件系统大小写不敏感）。
+bool NormalizeLocalPath(const wchar_t* in, String& out) {
+    if (!FullLocalPath(in, out)) return false;
+    ::CharLowerBuffW(out.data(), static_cast<DWORD>(out.size()));
+    return true;
+}
+
+// 裸本地路径 → file:// URI（保留原始大小写，URL 编码交给 UrlCreateFromPathW）。
+bool FileUriFromPath(const wchar_t* in, String& out) {
+    String full;
+    if (!FullLocalPath(in, full)) return false;
+    // UrlCreateFromPathW 不支持 pszUrl=nullptr 探长度（会返回 E_INVALIDARG），直接给足缓冲区。
+    std::vector<wchar_t> buf(4096);
+    DWORD len = static_cast<DWORD>(buf.size());
+    if (FAILED(::UrlCreateFromPathW(full.c_str(), buf.data(), &len, 0))) return false;
+    out.assign(buf.data());
+    return true;
+}
+
+// 写入文档前统一图片 src：data URI 与 file:// 原样保留，裸路径升级为 file://。
+void NormalizeImageSrc(String& src) {
+    if (src.compare(0, 11, L"data:image/") == 0) return;
+    if (src.compare(0, 5, L"file:") == 0) return;   // 非法形式交给解析器拒绝
+    String uri;
+    if (FileUriFromPath(src.c_str(), uri)) src = std::move(uri);
+}
+
+ImageSrc ResolveImageSrc(const String& src) {
+    ImageSrc r;
+    r.key = src;
+
+    // ① data URI：自包含内容，原样做 key
+    if (src.compare(0, 11, L"data:image/") == 0) {
+        if (src.find(L";base64,") == String::npos) return r;   // 非 base64 → 负缓存
+        r.isData = true;
+        r.valid = true;
+        return r;
+    }
+
+    // ② 其他 scheme 一律拒绝（http: / https: / ftp: / 自定义 scheme）
+    //    裸路径（含 C:\...）现在不是合法文档 src：写入前已升级为 file://。
+    const size_t colon = src.find(L':');
+    if (colon != String::npos && colon > 1) {
+        bool alphaOnly = true;
+        for (size_t i = 0; i < colon; ++i) {
+            if (!((src[i] >= L'a' && src[i] <= L'z') || (src[i] >= L'A' && src[i] <= L'Z'))) {
+                alphaOnly = false;
+                break;
+            }
+        }
+        // file: 是允许的 scheme，交给下面的 file:// 分支处理；其余一律拒绝。
+        if (alphaOnly && src.compare(0, 5, L"file:") != 0) return r;
+    }
+
+    // ③ file:// URI：本地盘符（file:///C:/a.png）与 UNC（file://server/share/a.png）
+    //    都由 PathCreateFromUrlW 还原成本地路径，再规范化做缓存 key。
+    if (src.compare(0, 7, L"file://") == 0) {
+        wchar_t path[MAX_PATH * 2];
+        DWORD len = static_cast<DWORD>(std::size(path));
+        if (FAILED(::PathCreateFromUrlW(src.c_str(), path, &len, 0))) return r;
+        r.path.assign(path, len);
+        if (!NormalizeLocalPath(r.path.c_str(), r.path)) return r;
+        r.key = r.path;
+        r.valid = true;
+        return r;
+    }
+
+    // 裸路径 / file: 的非 URI 写法 / 未知 scheme：文档格式不接受。
+    return r;
 }
 
 // 文本块（可编辑）：段落 / 标题 / 引用 / 列表项；代码块单独处理（内容在 block.code）
@@ -221,6 +336,25 @@ void SetStyleState(richtext::InlineStyleState& out, richtext::InlineStyle style,
 }
 
 }  // namespace
+
+namespace richtext {
+
+bool DecodeImageDataUri(const String& src, std::vector<uint8_t>& bytes) {
+    bytes.clear();
+    if (src.compare(0, 11, L"data:image/") != 0) return false;
+    const size_t sep = src.find(L";base64,");
+    if (sep == String::npos) return false;
+    DecodeBase64(src.c_str() + sep + 8, src.size() - sep - 8, bytes);
+    return !bytes.empty();
+}
+
+String MakeFileUri(const String& localPath) {
+    String uri;
+    if (!FileUriFromPath(localPath.c_str(), uri)) return String{};
+    return uri;
+}
+
+}  // namespace richtext
 
 // ---------------------------------------------------------------------------
 // Impl：文档副本 + 排版结果 + 编辑状态
@@ -328,6 +462,20 @@ struct RichEditor::Impl {
     bool   caretVisible = true;
     float  goalX = -1.f;   // 上下移动的目标列（-1 = 未记录）
 
+    struct ImageResizeState {
+        bool   active = false;
+        size_t index = kNoEditable;
+        int    corner = -1;       // 0=左上 1=右上 2=右下 3=左下
+        uint32_t offset = 0;      // 图前 / 图后，缩放后保持
+        float  startX = 0.f;
+        float  startY = 0.f;
+        float  startW = 0.f;
+        float  startH = 0.f;
+    } imageResize;
+    int hoverResizeCorner = -1;
+    bool imageSelected = false;        // 光标落在图片上时由 SetCaret 置位；失活/外部点击清除
+    bool draggingFromBlank = false;    // 从空白处按下拖动：整段拖动期间不选中图片
+
     // 拖拽悬停插入预览（M5.85）：独立于真实 caret，避免闪烁/焦点/选区干扰。
     bool   dropPreview = false;
     Cursor dropCursor{};
@@ -363,6 +511,7 @@ struct RichEditor::Impl {
     float        layoutWordSpacing = -1.f;
     const Element* host = nullptr;   // 宿主元素（查元素自身的 textDecoration）
     std::function<void()> onLayoutRebuilt;  // editables 刷新后同步外部样式状态
+    std::function<String(const String&)> imageSrcMapper;  // 图片持久化映射（空串取消）
 
     // 段落池：编辑后重建时按文本复用（引擎自己判定 layout 是否真的重建）
     std::vector<text::Paragraph*> poolMain;
@@ -379,8 +528,11 @@ struct RichEditor::Impl {
     const graphics::ImageTexture* ImageOf(const Block& block) const;
 
     bool IsImageAt(size_t index) const;
+    bool ImageSelected() const noexcept;   // 显式选中 + 光标仍在图片且无选区
     bool EraseImageAt(size_t index);
-    bool LeaveImageToText();
+    // 图后无后续文本块时，在图片后插入空段落；insertedParagraph 回传是否新建
+    bool LeaveImageToText(bool* insertedParagraph = nullptr);
+    bool InsertParagraphAfterImage(size_t index);
     // 文档顺序里 block 之后的第一个块（跨容器 / 跨层级）；没有则 nullptr
     Block* NextBlockAfter(Block* block);
     static Block* NextBlockRec(std::vector<Block>& vec, Block* block, bool& found);
@@ -435,6 +587,8 @@ struct RichEditor::Impl {
     int   LineIndexOf(Cursor c) const;
     float CaretXDoc() const;
     Cursor HitTestDoc(Vec2 docPt) const;
+    bool  HitContent(Vec2 docPt) const noexcept;  // 是否点在某个实际排版块上（排除空白）
+    int   HitResizeHandle(Vec2 docPt) const;   // 仅当前光标所在图片
     bool  SelectionRange(const Item& it, const SelectionInfo& sel, uint32_t& s, uint32_t& e) const;
 
     // ---- 光标 / 选区 ----
@@ -476,6 +630,7 @@ struct RichEditor::Impl {
     bool PasteClipboard();
     void PushUndo(bool typing);
     bool ToggleStyle(richtext::InlineStyle style);
+    bool MakeList(richtext::ListType type);
     bool Undo();
     bool Redo();
     void Restore(const Snapshot& s);
@@ -526,6 +681,14 @@ void RichEditor::Impl::Discard(bool recycle) {
     overflowX = false;
     laidOut = false;
     layoutWidth = -1.f;
+    // 排版重建（recycle=true）不能清掉正在拖拽的缩放状态；
+    // 文档切换 / 撤销恢复（recycle=false）才清空。
+    if (!recycle) {
+        imageResize = {};
+        hoverResizeCorner = -1;
+        imageSelected = false;
+        draggingFromBlank = false;
+    }
 }
 
 void RichEditor::Impl::FlushPool() {
@@ -1103,6 +1266,28 @@ RichEditor::Impl::Cursor RichEditor::Impl::HitTestDoc(Vec2 pt) const {
     return EndCursor(editables.size() - 1);
 }
 
+bool RichEditor::Impl::HitContent(Vec2 docPt) const noexcept {
+    // 用实际排版盒判定“点在内容上”，不用 HitTestDoc：后者会把空白处吸附到最近光标，
+    // 点图片右侧/末尾空白时仍落到图片，无法用来判断是否该取消图片选中。
+    for (const std::unique_ptr<Item>& up : items) {
+        if (PointInRect(up->blockBox, docPt)) return true;
+    }
+    return false;
+}
+
+int RichEditor::Impl::HitResizeHandle(Vec2 docPt) const {
+    if (!ImageSelected()) return -1;
+    const Item* item = editables[caret.block].item;
+    if (item == nullptr) return -1;
+    const Rect box = item->blockBox;
+    for (int i = 0; i < 4; ++i) {
+        const Vec2 p = ImageHandlePos(box, i);
+        if (std::fabs(docPt.x - p.x) <= kImageHandleHit &&
+            std::fabs(docPt.y - p.y) <= kImageHandleHit) return i;
+    }
+    return -1;
+}
+
 bool RichEditor::Impl::SelectionRange(const Item& it, const SelectionInfo& sel,
                                    uint32_t& s, uint32_t& e) const {
     if (!sel.active || it.editableIndex == kNoEditable) return false;
@@ -1303,34 +1488,30 @@ void RichEditor::Impl::RebuildAt(float width) {
 // ---------------------------------------------------------------------------
 // 图片：src → 纹理（RichEditor.md §3.5 D5）
 //
-//  File 路径走 WIC 文件解码；`data:image/...;base64,` 走 base64 → 内存解码。
-//  结果按 src 缓存（同一张图多次出现只解码一次，纹理进 TextureStore 由
-//  App 层每帧同步上传）。失败记空句柄负缓存，绘制退回占位框。
+//  三种 src（data: / file:// / 裸路径）经 ResolveImageSrc 统一解析。
+//  缓存 key 是规范化后的内容（data URI 原串 / 本地绝对路径），
+//  同一张图的 file:// 与裸路径写法只解码一次。
+//  失败记空句柄负缓存，绘制退回占位框（不打断编辑）。
 // ---------------------------------------------------------------------------
 
 const graphics::ImageTexture* RichEditor::Impl::ImageOf(const Block& block) const {
-    const String& src = block.src;
-    if (src.empty()) return nullptr;
+    if (block.src.empty()) return nullptr;
+    const ImageSrc s = ResolveImageSrc(block.src);
+    if (s.key.empty()) return nullptr;
 
-    auto [entry, inserted] = images.try_emplace(src);
-    if (inserted) {
+    auto [entry, inserted] = images.try_emplace(s.key);
+    if (inserted && s.valid) {
         graphics::DecodedImage img;
         String err;
-        constexpr const wchar_t* kDataUri = L"data:image/";
-        constexpr size_t kDataUriLen = 11;
         bool ok = false;
-        if (src.compare(0, kDataUriLen, kDataUri) == 0) {
-            const size_t sep = src.find(L";base64,");
-            if (sep != String::npos) {
-                std::vector<uint8_t> bytes;
-                DecodeBase64(src.c_str() + sep + 8, src.size() - sep - 8, bytes);
-                ok = graphics::DecodeImageMemory(bytes.data(),
-                                                 static_cast<uint32_t>(bytes.size()), img, &err);
-            } else {
-                err = L"data URI 只支持 base64 编码";
-            }
+        if (s.isData) {
+            const size_t sep = s.key.find(L";base64,");
+            std::vector<uint8_t> bytes;
+            DecodeBase64(s.key.c_str() + sep + 8, s.key.size() - sep - 8, bytes);
+            ok = graphics::DecodeImageMemory(bytes.data(),
+                                             static_cast<uint32_t>(bytes.size()), img, &err);
         } else {
-            ok = graphics::DecodeImageFile(src.c_str(), img, &err);
+            ok = graphics::DecodeImageFile(s.path.c_str(), img, &err);
         }
         if (ok) {
             entry->second = graphics::TextureStore::Instance().Register(
@@ -1346,6 +1527,10 @@ const graphics::ImageTexture* RichEditor::Impl::ImageOf(const Block& block) cons
 
 bool RichEditor::Impl::IsImageAt(size_t index) const {
     return index < editables.size() && editables[index].block->kind == BlockKind::Image;
+}
+
+bool RichEditor::Impl::ImageSelected() const noexcept {
+    return imageSelected && !HasSelection() && IsImageAt(caret.block);
 }
 
 // 删除指定下标的图片块。光标落在图片原来的位置：
@@ -1434,18 +1619,18 @@ bool RichEditor::Impl::DeleteAfterImage(size_t index) {
 }
 
 // 光标在图片上而后续操作需要文本块（输入 / 回车 / 粘贴）时，把光标挪到文本块：
-// 图后 → 后面最近的文本块开头（没有则退到前面文本块末尾）；
+// 图后 → 后面最近的文本块开头（没有则在图片后插空段落，保证文字落在图后）；
 // 图前 → 前面最近的文本块末尾（没有则落到后面文本块开头）。
-bool RichEditor::Impl::LeaveImageToText() {
+bool RichEditor::Impl::LeaveImageToText(bool* insertedParagraph) {
+    if (insertedParagraph != nullptr) *insertedParagraph = false;
     if (!IsImageAt(caret.block)) return true;
     if (caret.offset > 0) {
         for (size_t i = caret.block + 1; i < editables.size(); ++i) {
             if (!IsImageAt(i)) { caret = anchor = Cursor{i, 0}; return true; }
         }
-        for (size_t i = caret.block; i-- > 0;) {
-            if (!IsImageAt(i)) { caret = anchor = EndCursor(i); return true; }
-        }
-        return false;
+        if (!InsertParagraphAfterImage(caret.block)) return false;
+        if (insertedParagraph != nullptr) *insertedParagraph = true;
+        return true;
     }
     for (size_t i = caret.block; i-- > 0;) {
         if (!IsImageAt(i)) { caret = anchor = EndCursor(i); return true; }
@@ -1456,6 +1641,37 @@ bool RichEditor::Impl::LeaveImageToText() {
     return false;
 }
 
+// 图后没有文本块：在图片所在位置后插一个空段落，光标落在该段落开头。
+// 图片是列表项时段落插在列表之后（与 InsertImage 同一理由：别塞进 ListItem.children）。
+bool RichEditor::Impl::InsertParagraphAfterImage(size_t index) {
+    Block* image = editables[index].block;
+    Spot spot{};
+    if (!FindSpot(image, spot)) return false;
+
+    std::vector<Block>* container = spot.container;
+    size_t at = spot.index + 1;
+    if (spot.parentList != nullptr) {
+        Spot listSpot{};
+        if (!FindSpot(spot.parentList, listSpot)) return false;
+        container = listSpot.container;
+        at = listSpot.index + 1;
+    }
+
+    Block paragraph;
+    paragraph.kind = BlockKind::Paragraph;
+    auto insertedIt = container->insert(container->begin() + static_cast<ptrdiff_t>(at),
+                                        std::move(paragraph));
+    Block* inserted = &(*insertedIt);
+    ++version;
+    Rebuild();
+    const size_t idx = IndexOf(inserted);
+    if (idx == kNoEditable) return false;
+    caret = anchor = Cursor{idx, 0};
+    caretVisible = true;
+    imageSelected = false;
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // 光标 / 选区
 // ---------------------------------------------------------------------------
@@ -1463,6 +1679,7 @@ bool RichEditor::Impl::LeaveImageToText() {
 void RichEditor::Impl::SetCaret(Cursor c, bool extend) {
     caret = ClampToDoc(c);
     if (!extend) anchor = caret;
+    imageSelected = !HasSelection() && IsImageAt(caret.block);
     caretVisible = true;
     goalX = -1.f;
     lastEditTyping = false;
@@ -1648,8 +1865,70 @@ bool RichEditor::Impl::ToggleStyle(richtext::InlineStyle style) {
         richtext::SetRangeStyle(*block, start, end, style, on);
     }
     ++version;
+    Rebuild();   // 不改变文本长度：caret/anchor 保持不变，选区继续存在
+    caretVisible = true;
+    linesDirty = true;
+    lastEditTyping = false;
+    return true;
+}
+
+bool RichEditor::Impl::MakeList(richtext::ListType type) {
+    if (!HasSelection() || editables.empty()) return false;
+
+    Cursor a = ClampToDoc(caret);
+    Cursor b = ClampToDoc(anchor);
+    if (BlockLess(b, a)) std::swap(a, b);
+
+    // 块级操作取整块：只支持同一容器里连续的普通文本块，跨嵌套列表 / 代码块 / 图片不处理。
+    std::vector<Block*> targets;
+    std::vector<Spot> spots;
+    for (size_t i = a.block; i <= b.block && i < editables.size(); ++i) {
+        Block* block = editables[i].block;
+        if (block->kind != BlockKind::Paragraph && block->kind != BlockKind::Heading &&
+            block->kind != BlockKind::Quote) return false;
+        Spot spot;
+        if (!FindSpot(block, spot)) return false;
+        targets.push_back(block);
+        spots.push_back(spot);
+    }
+    if (targets.empty()) return false;
+
+    std::vector<Block>* container = spots.front().container;
+    const size_t first = spots.front().index;
+    if (container == nullptr || spots.front().parentList != nullptr) return false;
+    for (size_t i = 1; i < spots.size(); ++i) {
+        if (spots[i].container != container || spots[i].parentList != nullptr ||
+            spots[i].index != first + i) return false;
+    }
+
+    PushUndo(false);
+
+    Block list;
+    list.kind = BlockKind::List;
+    list.listType = type;
+    list.style = targets.front()->style;
+    list.children.reserve(targets.size());
+    for (Block* target : targets) {
+        target->kind = BlockKind::ListItem;
+        list.children.push_back(std::move(*target));
+    }
+
+    container->erase(container->begin() + static_cast<ptrdiff_t>(first),
+                     container->begin() + static_cast<ptrdiff_t>(first + targets.size()));
+    container->insert(container->begin() + static_cast<ptrdiff_t>(first), std::move(list));
+
+    Block* firstItem = &(*container)[first].children.front();
+    Block* lastItem = &(*container)[first].children.back();
+    ++version;
     Rebuild();
-    caret = anchor = ClampToDoc(Cursor{a.block, a.offset});
+    const size_t firstIdx = IndexOf(firstItem);
+    const size_t lastIdx = IndexOf(lastItem);
+    if (firstIdx == kNoEditable || lastIdx == kNoEditable) {
+        caret = anchor = ClampToDoc(caret);
+    } else {
+        anchor = Cursor{firstIdx, 0};
+        caret = EndCursor(lastIdx);   // 转换后仍选中这些列表项
+    }
     caretVisible = true;
     linesDirty = true;
     lastEditTyping = false;
@@ -1694,6 +1973,7 @@ void RichEditor::Impl::Restore(const Snapshot& s) {
     RebuildAt(width);
     caret = ClampToDoc(s.caret);
     anchor = ClampToDoc(s.anchor);
+    imageSelected = !HasSelection() && IsImageAt(caret.block);
     caretVisible = true;
 }
 
@@ -1877,7 +2157,9 @@ bool RichEditor::Impl::InsertNewline() {
     PushUndo(false);
     if (HasSelection()) DeleteSelectionNoUndo();
     if (editables.empty()) return false;
-    if (!LeaveImageToText()) return false;
+    bool insertedParagraph = false;
+    if (!LeaveImageToText(&insertedParagraph)) return false;
+    if (insertedParagraph) return true;   // 新段落即图后的空行，无需再拆一次
 
     const Cursor c = ClampToDoc(caret);
     Block* block = editables[c.block].block;
@@ -2292,6 +2574,12 @@ bool RichEditor::Impl::PasteClipboard() {
 
 bool RichEditor::Impl::InsertImage(const String& path) {
     if (path.empty()) return false;
+    String src = path;
+    if (imageSrcMapper) {
+        src = imageSrcMapper(src);
+        if (src.empty()) return false;
+    }
+    NormalizeImageSrc(src);   // 裸路径写入文档前升级为 file://
 
     PushUndo(false);
     if (HasSelection()) DeleteSelectionNoUndo();
@@ -2325,7 +2613,7 @@ bool RichEditor::Impl::InsertImage(const String& path) {
 
     Block image;
     image.kind = BlockKind::Image;
-    image.src = path;                 // 按值拷贝；W/H 留 0 → 排版按纹理自然尺寸
+    image.src = std::move(src);       // W/H 留 0 → 排版按纹理自然尺寸
     auto insertedIt = container->insert(container->begin() + static_cast<ptrdiff_t>(at),
                                         std::move(image));
     Block* inserted = &(*insertedIt);   // insert 的返回值才指向新元素（且避开重分配）
@@ -2335,6 +2623,7 @@ bool RichEditor::Impl::InsertImage(const String& path) {
     const size_t index = IndexOf(inserted);
     // offset 1 = 图后（图片块 TextLenOf=1）。找不到时退回当前文本块末尾。
     caret = anchor = (index == kNoEditable ? ClampToDoc(caret) : Cursor{index, 1});
+    imageSelected = index != kNoEditable;
     caretVisible = true;
     lastEditTyping = false;
     return true;
@@ -2362,6 +2651,20 @@ bool RichEditor::Impl::InsertImages(const std::vector<String>& paths) {
         for (const String& p : paths) if (InsertImage(p)) any = true;
         return any;
     }
+
+    // 列表内批量插入：这里不走单图路径，所以在此统一做持久化映射 + src 规范化。
+    std::vector<String> sources;
+    sources.reserve(paths.size());
+    for (const String& p : paths) {
+        String src = p;
+        if (imageSrcMapper) {
+            src = imageSrcMapper(src);
+            if (src.empty()) continue;
+        }
+        NormalizeImageSrc(src);
+        sources.push_back(std::move(src));
+    }
+    if (sources.empty()) return false;
 
     PushUndo(false);
     if (HasSelection()) DeleteSelectionNoUndo();
@@ -2409,11 +2712,10 @@ bool RichEditor::Impl::InsertImages(const std::vector<String>& paths) {
         ++at2;
     }
     Block* lastImage = nullptr;
-    for (const String& path : paths) {
-        if (path.empty()) continue;
+    for (const String& src : sources) {
         Block image;
         image.kind = BlockKind::Image;
-        image.src = path;
+        image.src = src;
         auto it = container->insert(container->begin() + static_cast<ptrdiff_t>(at2),
                                     std::move(image));
         lastImage = &(*it);
@@ -2427,6 +2729,7 @@ bool RichEditor::Impl::InsertImages(const std::vector<String>& paths) {
     Rebuild();
     const size_t index = lastImage != nullptr ? IndexOf(lastImage) : kNoEditable;
     caret = anchor = (index == kNoEditable ? ClampToDoc(caret) : Cursor{index, 1});
+    imageSelected = index != kNoEditable;
     caretVisible = true;
     lastEditTyping = false;
     return true;
@@ -2501,6 +2804,7 @@ RichEditor::Impl::KeyResult RichEditor::Impl::HandleKey(int key, bool shift, boo
 RichEditor::RichEditor() : impl_(std::make_unique<Impl>()) {
     impl_->host = this;
     impl_->onLayoutRebuilt = [this] { NotifyActiveStylesChanged(); };
+    OnPointerLeave([this](PointerEvent&) { UpdateResizeCursor(-1); });
     SetFocusable(true);
 }
 
@@ -2509,6 +2813,7 @@ RichEditor::~RichEditor() {
 }
 
 void RichEditor::SetDoc(const richtext::RichDoc& doc) {
+    UpdateResizeCursor(-1);
     impl_->Discard(false);     // 旧 layout 先丢：Item 里的 Block* 随即失效
     impl_->images.clear();     // 旧文档的纹理与失败负缓存一并释放，下一帧 Sync 回收 GPU 资源
     impl_->doc = doc;
@@ -2531,6 +2836,10 @@ bool RichEditor::InsertImage(const String& imagePath) {
     }
     NotifyActiveStylesChanged();
     return ok;
+}
+
+void RichEditor::SetImageSrcMapper(ImageSrcMapper fn) {
+    impl_->imageSrcMapper = std::move(fn);
 }
 
 bool RichEditor::ToggleBold() {
@@ -2560,6 +2869,14 @@ bool RichEditor::ToggleUnderline() {
 bool RichEditor::ToggleStrike() {
     if (!editable_) return false;
     const bool ok = impl_->ToggleStyle(richtext::InlineStyle::Strike);
+    if (ok) MarkDirty(kFlagLayout | kFlagPaint);
+    NotifyActiveStylesChanged();
+    return ok;
+}
+
+bool RichEditor::MakeList(richtext::ListType type) {
+    if (!editable_) return false;
+    const bool ok = impl_->MakeList(type);
     if (ok) MarkDirty(kFlagLayout | kFlagPaint);
     NotifyActiveStylesChanged();
     return ok;
@@ -2597,6 +2914,17 @@ void RichEditor::NotifyActiveStylesChanged() {
     notifyingActiveStyles_ = false;
 }
 
+void RichEditor::UpdateResizeCursor(int corner) {
+    if (corner == impl_->hoverResizeCorner) return;
+    impl_->hoverResizeCorner = corner;
+    if (corner < 0) {
+        ClearOverride(Prop::Cursor);   // 交还给 WantsTextCursor() 的 I-beam
+    } else {
+        Set(Prop::Cursor, (corner == 0 || corner == 2)
+            ? Cursor::SizeNWSE : Cursor::SizeNESW);
+    }
+}
+
 const richtext::RichDoc& RichEditor::Doc() const noexcept {
     return impl_->doc;
 }
@@ -2610,8 +2938,11 @@ void RichEditor::SetEditable(bool on) {
     SetFocusable(on);
     if (!on) {
         impl_->dragging = false;
+        impl_->imageResize.active = false;
+        impl_->imageSelected = false;
         impl_->caret = Impl::Cursor{};
         impl_->anchor = Impl::Cursor{};
+        UpdateResizeCursor(-1);
     }
     MarkDirty(kFlagPaint);
     NotifyActiveStylesChanged();
@@ -2653,12 +2984,30 @@ void RichEditor::OnPaint(graphics::Painter& p, const StyleContext& ctx, float sc
 }
 
 void RichEditor::PaintOverlay(graphics::Painter& p, float scale) {
-    if (!impl_->dropPreview) return;
     // PaintOverlay 无 ctx：复用上次排版的上下文/宽度（DragOver 阶段排版已就绪）。
     if (impl_->layoutWidth > 0.f) impl_->EnsureLayout(impl_->lastCtx, impl_->layoutWidth);
+    const Rect content = ContentRectOf(this);
+
+    // 图片被显式选中：画蓝色轮廓 + 四角白色手柄。
+    if (editable_ && impl_->ImageSelected()) {
+        const Impl::Item* item = impl_->editables[impl_->caret.block].item;
+        if (item != nullptr) {
+            const Rect box = OffsetRect(item->blockBox, Vec2{content.x, content.y});
+            p.StrokeRoundRect(box, 0.f, 1.f, 0xFF0078D4, scale);
+            for (int i = 0; i < 4; ++i) {
+                const Vec2 hp = ImageHandlePos(box, i);
+                const Rect handle{hp.x - kImageHandleVisual / 2.f,
+                                  hp.y - kImageHandleVisual / 2.f,
+                                  kImageHandleVisual, kImageHandleVisual};
+                p.FillRoundedRect(handle, 1.f, 0xFFFFFFFF, 1.f, scale);
+                p.StrokeRoundRect(handle, 1.f, 1.f, 0xFF0078D4, scale);
+            }
+        }
+    }
+
+    if (!impl_->dropPreview) return;
     Rect r;
     if (!impl_->CaretRectOf(impl_->dropCursor, r)) return;
-    const Rect content = ContentRectOf(this);
     // 拖拽插入光标：固定主题蓝、2 DIP 宽，绕开 HasFocus 门（未聚焦也可见）。
     p.FillRoundedRect(Rect{content.x + r.x - 0.5f, content.y + r.y, 2.f, r.h},
                       0.f, 0xFF0078D4, 1.f, scale);
@@ -2671,9 +3020,14 @@ bool RichEditor::ContentClipRect(Rect& out) const {
 }
 
 void RichEditor::OnFocusChanged(bool focused) {
-    (void)focused;
     impl_->caretVisible = true;
-    if (!focused) impl_->dragging = false;
+    if (!focused) {
+        impl_->dragging = false;
+        impl_->draggingFromBlank = false;
+        impl_->imageSelected = false;       // 点到别处 / 窗口失活 → 取消图片选中
+        impl_->imageResize.active = false;
+        UpdateResizeCursor(-1);
+    }
     MarkDirty(kFlagPaint);
 }
 
@@ -2712,8 +3066,36 @@ bool RichEditor::HandlePointerDown(PointerEvent& ev) {
     if (ev.button != PointerButton::Left) return false;
     Focus();
     const Vec2 origin = ContentOrigin();
+    const Vec2 docPt{ev.pos.x - origin.x, ev.pos.y - origin.y};
+
+    // 光标所在图片的四角手柄优先：整段拖拽只压一次撤销栈。
+    const int corner = impl_->HitResizeHandle(docPt);
+    if (corner >= 0 && impl_->caret.block < impl_->editables.size()) {
+        Impl::Item* item = impl_->editables[impl_->caret.block].item;
+        if (item != nullptr) {
+            auto& st = impl_->imageResize;
+            st.active = true;
+            st.index = impl_->caret.block;
+            st.corner = corner;
+            st.offset = impl_->caret.offset;
+            st.startX = ev.pos.x;
+            st.startY = ev.pos.y;
+            st.startW = item->blockBox.w;
+            st.startH = item->blockBox.h;
+            impl_->PushUndo(false);
+            SetCapture();
+            MarkDirty(kFlagPaint);
+            return true;
+        }
+    }
+
     impl_->dragging = true;
-    impl_->SetCaret(impl_->HitTestDoc(Vec2{ev.pos.x - origin.x, ev.pos.y - origin.y}), false);
+    impl_->draggingFromBlank = !impl_->HitContent(docPt);
+    impl_->SetCaret(impl_->HitTestDoc(docPt), false);
+    if (impl_->draggingFromBlank) {
+        impl_->imageSelected = false;   // 空白处点击：即使 HitTestDoc 吸到图片也取消选中
+        UpdateResizeCursor(-1);
+    }
     SetCapture();
     MarkDirty(kFlagPaint);
     NotifyActiveStylesChanged();
@@ -2721,9 +3103,36 @@ bool RichEditor::HandlePointerDown(PointerEvent& ev) {
 }
 
 bool RichEditor::HandlePointerMove(PointerEvent& ev) {
-    if (!editable_ || !impl_->dragging) return false;
+    if (!editable_) return false;
     const Vec2 origin = ContentOrigin();
-    impl_->SetCaret(impl_->HitTestDoc(Vec2{ev.pos.x - origin.x, ev.pos.y - origin.y}), true);
+    const Vec2 docPt{ev.pos.x - origin.x, ev.pos.y - origin.y};
+
+    if (impl_->imageResize.active) {
+        auto& st = impl_->imageResize;
+        if (st.index >= impl_->editables.size()) return false;
+        Block* block = impl_->editables[st.index].block;
+        const float ratio = st.startH > 0.5f ? st.startW / st.startH : kImageRatio;
+        // 左上 / 左下：向右拖动缩小；右上 / 右下：向右拖动放大。保持宽高比。
+        const float dir = (st.corner == 0 || st.corner == 3) ? -1.f : 1.f;
+        float w = st.startW + (ev.pos.x - st.startX) * dir;
+        if (w < 24.f) w = 24.f;
+        float h = w / ratio;
+        if (h < 18.f) h = 18.f;
+        block->width = w;
+        block->height = h;
+
+        ++impl_->version;
+        impl_->Rebuild();   // 保留 caret/anchor，只改尺寸
+        impl_->caret = impl_->anchor = Impl::Cursor{st.index, st.offset};
+        MarkDirty(kFlagLayout | kFlagPaint);
+        NotifyActiveStylesChanged();
+        return true;
+    }
+
+    UpdateResizeCursor(impl_->HitResizeHandle(docPt));
+    if (!impl_->dragging) return false;
+    impl_->SetCaret(impl_->HitTestDoc(docPt), true);
+    if (impl_->draggingFromBlank) impl_->imageSelected = false;
     MarkDirty(kFlagPaint);
     NotifyActiveStylesChanged();
     return true;
@@ -2731,8 +3140,15 @@ bool RichEditor::HandlePointerMove(PointerEvent& ev) {
 
 bool RichEditor::HandlePointerUp(PointerEvent& ev) {
     (void)ev;
+    if (impl_->imageResize.active) {
+        impl_->imageResize.active = false;
+        ReleaseCapture();
+        MarkDirty(kFlagPaint);
+        return false;   // 交给 Detail::OnPointerUp → MarkDirty() 落库
+    }
     if (!impl_->dragging) return false;
     impl_->dragging = false;
+    impl_->draggingFromBlank = false;
     ReleaseCapture();
     return false;
 }

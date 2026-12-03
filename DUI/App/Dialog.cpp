@@ -434,10 +434,13 @@ void Window::ShowMenu(const Menu& menu) {
 
 void Window::ShowMenu(const Menu& menu, Vec2 posDip) {
     const float s = Scale();
+    POINT pt{static_cast<LONG>(posDip.x * s + 0.5f),
+             static_cast<LONG>(posDip.y * s + 0.5f)};
+    ::ClientToScreen(NativeHandle(), &pt);   // TrackPopupMenu 要屏幕坐标
     // 菜单弹出期间宿主会收到 WM_ACTIVATE(WA_INACTIVE)，与系统对话框一样不算
     // 「切到别的应用」，抑制失活清焦点（17-Dialogs §6.2）
     ++dialogDepth_;
-    ShowPopupMenu(menu, NativeHandle(), Vec2{posDip.x * s + 0.5f, posDip.y * s + 0.5f});
+    ShowPopupMenu(menu, NativeHandle(), Vec2{static_cast<float>(pt.x), static_cast<float>(pt.y)});
     --dialogDepth_;
 }
 

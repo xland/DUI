@@ -668,6 +668,14 @@ void ArrangeElement(Element* e, const Rect& slot, const StyleContext& parentCtx,
         ArrangeElement(c, OutOfFlowSlot(c, ctx, base, nat), ctx, depth + 1);
     }
     if (e->GetKind() == Kind::Scroller) {
+        // 强制换行的子项（RichEditor）：交叉轴 extent 永远夹到视口，
+        // 避免宽度连续变化时旧排版宽度短暂大于新视口 → 闪出横向滚动条。
+        for (Element* c : e->children_) {
+            if (!c->ClampScrollCrossAxis()) continue;
+            if (row) extent.y = std::min(extent.y, content.h);
+            else     extent.x = std::min(extent.x, content.w);
+            break;
+        }
         static_cast<Scroller*>(e)->SetContentExtent(extent);
     }
 }

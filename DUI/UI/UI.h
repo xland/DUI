@@ -48,6 +48,9 @@ bool SubtreeLayoutDirty(const Element* e);
 Element* HitTest(Element* root, const Vec2& ptDip, Vec2* outLocal = nullptr);
 // 客户区坐标 → 元素所在单元空间（指针捕获期间派发用；Event.cpp）
 Vec2 ClientToLocal(Element* e, const Vec2& clientPt);
+// 逆变换：元素所在单元空间 → 客户区坐标（元素事件位置要传给窗口级 API 时用，
+// 如 Window::ShowMenu(menu, posDip) 的 posDip）。e 应为收到事件的 source。
+Vec2 LocalToClient(Element* e, const Vec2& localPt);
 void DispatchClick(Element* hit, const Vec2& pt, PointerButton button);
 void UpdateHoverChain(Element* previous, Element* current);
 void SetPressedChain(Element* hit, bool on);

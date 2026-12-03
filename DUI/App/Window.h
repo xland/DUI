@@ -138,6 +138,23 @@ public:
     void SetMouseThrough(bool on);         // 鼠标穿透 / 恢复接收
     void SetExcludeFromCapture(bool on);   // 防截屏 / 恢复（Win10 2004+ 生效）
 
+    // ---- 窗口区域（SetWindowRgn）------------------------------------------
+    // 传几何形状：DIP、原点在窗口左上角（含非客户区）。一次调用记住形状，
+    // 内部按窗口 Scale() 换算物理像素建 HRGN 并交给系统；DPI 变化时框架按
+    // 新 scale 重建同一组 DIP 几何。形状是绝对坐标，窗口尺寸变化不会自动
+    // 缩放，要跟随 Resize 就在 OnResized 里按新尺寸再调一次。HRGN 的创建、
+    // 所有权移交与失败回收都在框架内。GDI 硬裁剪没有抗锯齿：让硬边藏进
+    // 透明间隙、可见轮廓交给自绘（Doc/Window.md §5.3）。OnCreate 起有效，
+    // native 未建时安全 no-op。
+    void SetRectRegion(Rect r);
+    void SetRoundRectRegion(Rect r, float radiusDip);
+    void SetEllipseRegion(Rect r);    // 宽高相等即正圆
+    void SetPolygonRegion(const std::vector<Vec2>& ptsDip);
+    void ClearRegion();               // 恢复矩形窗口
+    void SetRegion(HRGN rgn);         // 逃生口：自建 GDI 区域交框架接管；
+                                      // 进入手动模式，之后不再自动重建。
+                                      // 传入后业务不要再 DeleteObject。
+
     // 闪烁任务栏图标 / 标题栏（后台任务完成、消息到达时唤起注意）。
     // on=true 开始闪：count=0 持续到窗口获得焦点，count>0 闪 N 次；
     // intervalMs=0 用系统默认频率。on=false 立即停止。窗口销毁自动清除状态。
@@ -191,6 +208,10 @@ protected:
     virtual void OnDpiChanged(const DpiChanged&) {}
     virtual bool OnClosing() { return true; }   // 返回 false 阻止关闭（M2）
 
+    // 窗口失去激活（切到别的应用 / 别的窗口）：系统对话框、弹出菜单、最小化不算。
+    // 调用前框架已清掉属于本窗口的键盘焦点与指针捕获。
+    virtual void OnDeactivated() {}
+
     // 非客户区命中（仅 frameless 有意义）：ptDip = 客户区 DIP。
     // 返回 true → 采用 hit：Caption = 拖动可移动窗口；Left/Right/Top/Bottom/
     // 四个角 = 拖边框可缩放（由系统接管，业务不必自己处理鼠标与移动逻辑）。
@@ -218,6 +239,14 @@ private:
 
     WindowOptions options_;
     float scale_ = 1.f;
+    // 声明式窗口区域：Set*Region 存 DIP 几何，RefreshRegion 按当前 scale
+    // 换算物理像素重建；Manual 由 SetRegion 接管，不参与自动重建。
+    enum class RegionKind : uint8_t { None, Rect, RoundRect, Ellipse, Polygon, Manual };
+    RegionKind regionKind_ = RegionKind::None;
+    Rect       regionRect_{};
+    float      regionRadiusDip_ = 0.f;
+    std::vector<Vec2> regionPoints_;
+    void RefreshRegion();
     void* native_ = nullptr;           // NativeWindow*（App 层窗口壳对象）
     dui::App* app_ = nullptr;  // 所属 App（AddWindow 设置）
     std::unique_ptr<Panel> root_;

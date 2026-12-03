@@ -162,6 +162,9 @@ public:
         SetOverride(nv);
     }
 
+    // 清除 Set() 写入的本地覆盖，让静态样式/继承值重新生效（如动态光标）。
+    void ClearOverride(Prop p);
+
     // 命令式属性动画（05-Animation）：启动一条补间，返回可取消的句柄。
     // 起点 = 当前显示值（含正在进行的动画值）；同 (元素, 属性) 新动画替换旧动画。
     // 动画值写入级联第 1 层，不改动 Set() 的本地覆盖。
@@ -449,6 +452,10 @@ public:
     void InvalidatePaint() noexcept { MarkDirty(kFlagPaint); }   // 只重绘不重排（12-Windowing §4-5）
 
     virtual Kind GetKind() const noexcept { return Kind::Node; }
+
+    // 作为 Scroller 子项时，把交叉轴 extent 夹到视口宽/高（强制换行的文本类控件用，
+    // 避免宽度连续变化时旧排版宽度短暂大于新视口而闪出横向滚动条）。
+    virtual bool ClampScrollCrossAxis() const noexcept { return false; }
 
     // 自定义绘制钩子（ADR-018 定制点 2 / 03-Style §6.3）：收集期在背景之后、
     // 子元素之前调用；Painter 的形状/矩形指令收 DIP 坐标 + scale。

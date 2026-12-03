@@ -240,6 +240,7 @@ int App::Run() {
                 if (Element* c = CapturedElement(); c != nullptr && IsWithin(c, root)) {
                     SetCaptureElement(nullptr);   // 失活时可能收不到抬起消息 → 防捕获残留
                 }
+                rec->window->OnDeactivated();
             }
             rec->window->SyncTickTimer();   // 每窗口按需启停 UI 统一节拍
 

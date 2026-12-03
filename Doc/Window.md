@@ -272,22 +272,23 @@ dui::Window(dui::WindowOptions{
 
 ### 5.2 窗口区域裁剪（让形状"不存在"）
 
-框架**没有**封装 `SetWindowRgn` —— 用 `NativeHandle()`（`OnCreate` 起有效）直接调 Win32：
+`dui::Window` 封装了 `SetWindowRgn`：传一个几何形状（`Rect` 或顶点数组，单位 DIP、原点在窗口左上角），框架按当前 `Scale()` 换算物理像素建 `HRGN` 并交给系统；DPI 变化时按新 scale 重建同一组 DIP 几何。形状是**绝对坐标**，窗口尺寸变化不会自动缩放 —— 要跟随 Resize 就在 `OnResized` 里按新尺寸再调一次。
 
 ```cpp
-void ApplyCircleRegion() {
-    HWND hwnd = NativeHandle();       // OnCreate 起有效
-    RECT rc{};
-    GetClientRect(hwnd, &rc);          // 物理像素，DPI 变化后必须重建
-    HRGN rgn = CreateEllipticRgn(2, 2, rc.right - 2, rc.bottom - 2);
-    SetWindowRgn(hwnd, rgn, TRUE);     // rgn 所有权移交系统，勿 DeleteObject
-}
+// OnCreate 里调一次即可（OnCreate 起 HWND 有效）
+const dui::Rect full{0.f, 0.f, 320.f, 200.f};   // {x, y, w, h}，DIP
+SetRectRegion(full);                            // 矩形
+SetRoundRectRegion(full, 16.f);                 // 圆角矩形：半径 16 DIP
+SetEllipseRegion(full);                         // 椭圆；w == h 即正圆
+SetPolygonRegion({{0.f, 0.f}, {120.f, 0.f}, {60.f, 100.f}});  // 三角形
+ClearRegion();                                  // 恢复矩形窗口
 ```
 
-- `CreateEllipticRgn`（椭圆）/ `CreateRoundRectRgn`（圆角矩形）/ `CreatePolygonRgn`（多边形）都能用；
-- **`SetWindowRgn` 之后 rgn 归系统所有**，不要再 `DeleteObject`；
-- **DPI 变化后必须重建**（区域是物理像素）：在 `OnDpiChanged` 里再调一次；
-- 尺寸变化（最大化 / 还原）同样要重建：`OnStateChanged` 里再调一次。
+- `Rect` 原点在窗口左上角（含非客户区），与 `SetWindowRgn` 的坐标系一致；
+- `SetPolygonRegion` 收 `const std::vector<Vec2>&`，内部拷贝一份持有（DPI 重建要用），传临时容器也安全；空 vector 忽略（保留当前区域）；填充用 `ALTERNATE` 奇偶规则；
+- `SetRegion(HRGN rgn)` 是逃生口：自己建 GDI 区域（如 `CombineRgn` 组合形状）交框架接管，之后进入手动模式、不再自动重建，业务也不要再 `DeleteObject`；
+- `SetWindowRgn` 之后 rgn 归系统所有，创建、所有权移交与失败回收都在框架内；
+- 直接用 `NativeHandle()` 调 Win32 仍然可行，但 DPI 变化的重建就得自己写。
 
 ### 5.3 AA 问题：硬边让开、自绘收边
 
@@ -296,11 +297,12 @@ void ApplyCircleRegion() {
 标准解法（`Samples/CircleWindow` 的做法）：**rgn 的硬边藏到透明区里，可见轮廓交给自绘的矢量图元**。
 
 ```cpp
-constexpr int   kRgnInsetPx   = 2;      // rgn 从窗口边界让开 2 物理像素
+constexpr float kRgnInsetDip  = 2.f;    // rgn 从窗口边界让开 2 DIP（框架换算物理像素）
 constexpr float kDrawInsetDip = 6.f;    // 自绘圆再内缩 6 DIP
 ```
 
-- rgn 让开 2px → 硬边不与窗口边界相切，落在一圈全透明间隙里；
+- 在 `OnCreate` 里声明 `SetEllipseRegion(Rect{2.f, 2.f, w - 4.f, h - 4.f})`（`w`/`h` 为窗口 DIP 尺寸），DPI 变化时框架按新 scale 重建；
+- rgn 让开 2 DIP → 硬边不与窗口边界相切，落在一圈全透明间隙里；
 - 自绘圆内缩 6 DIP → 覆盖阶梯内凹 + 1px AA 过渡带 + 余量；
 - 两条边之间留出全透明间隙 → 可见轮廓**完全**由 `Canvas` 的 SDF 圆决定（矢量、带 AA），颗粒感消失。
 
@@ -354,9 +356,10 @@ root->SetStyle(dui::Style()
 | `IsMaximized()`                                  | 当前是否最大化                                       |
 | `ClientSizeDip()`                                | 客户区 DIP 尺寸（热区判定用）                        |
 | `NativeHandle()`                                 | 原生句柄（`OnCreate` 起有效）                        |
+| `SetRectRegion` / `SetRoundRectRegion` / `SetEllipseRegion` / `SetPolygonRegion` / `ClearRegion` / `SetRegion` | 窗口区域：传 `Rect` / `vector<Vec2>`（DIP）；DPI 重建自动，尺寸变化需重设（§5.2） |
 | `bool OnNcHitTest(Vec2 ptDip, HitTestCode& hit)` | 完全自己接管热区判定（入参已带框架默认值）           |
-| `void OnStateChanged()`                          | 尺寸改变 / 最大化还原（换最大化按钮图标、重建 rgn）  |
-| `void OnDpiChanged(const DpiChanged&)`           | DPI 变化（重建 rgn、换资源）                         |
+| `void OnStateChanged()`                          | 尺寸改变 / 最大化还原（换最大化按钮图标；区域是绝对几何，要跟随需在此重设） |
+| `void OnDpiChanged(const DpiChanged&)`           | DPI 变化（换资源；rgn 框架已按新 scale 重建）        |
 | `bool OnClosing()`                               | 返回 `false` 阻止关闭                                |
 | `bool OnDragEnterFiles(paths, ptDip)` / `bool OnDragOverFiles(paths, ptDip)` | 拖拽进入 / 悬停，返回 true 表示接受（光标 COPY） |
 | `void OnDragLeaveFiles()` | 拖拽离开窗口 |
@@ -387,7 +390,7 @@ root->SetStyle(dui::Style()
 5. **最大化后缩放热区自动失效**；业务自己接管 `OnNcHitTest` 时仍需判断 `IsMaximized()`。
 6. **无边框时 `width` / `height` 是整窗尺寸**：不补 `AdjustWindowRect` —— 补了会大出左右各 8px。
 7. **`SetWindowRgn` 的硬边没有 AA**：必须让 rgn 藏进透明区、可见轮廓交给矢量自绘（§5.3）。
-8. **rgn 是物理像素**：DPI 变化 / 尺寸变化后必须重建；`SetWindowRgn` 之后 rgn 归系统所有，勿 `DeleteObject`。
+8. **rgn 是物理像素**：`Set*Region` 按当前 scale 换算并在 DPI 变化时重建；形状是绝对坐标，窗口尺寸变化需业务在 `OnResized` 里按新尺寸重设。`SetRegion(HRGN)` 手动模式全程自己管。`SetWindowRgn` 之后 rgn 归系统所有，勿 `DeleteObject`（框架已代劳）。
 9. **透明窗口的半透明叠加是近似的**：预乘 Alpha 合成下，深底亮字 / 半透明层叠的表现与不透明窗口不完全一致。
 10. **双击标题栏最大化是系统原生行为**：业务在拖动区收不到指针事件（系统接管），**别指望用 `OnPointerUp` 判双击**。`doubleClickMaximize` 是**整窗粒度**：开了则所有拖动区都不响应双击，关了则都响应。
 11. **系统菜单只对标题栏生效**：框架靠 `WM_NCRBUTTONUP` + `HTCAPTION` 判定"点在标题栏上" —— 自绘标题栏的区域判定变了，系统菜单的触发区域也随之变。

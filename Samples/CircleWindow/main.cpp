@@ -2,14 +2,12 @@
 //  Samples/CircleWindow/main.cpp — 圆形半透明窗口
 //
 //  演示：WindowOptions::transparent（DirectComposition + PREMULTIPLIED 合成）、
-//        CreateEllipticRgn + SetWindowRgn 裁剪窗口有效区域、
+//        SetEllipseRegion 裁剪窗口有效区域（框架封装 SetWindowRgn）、
 //        dui::Canvas 画半透明圆盘与细线圆边框、
 //        根容器 app-region: drag（整个圆内都是拖动区，鼠标拖任意位置移动窗口）。
 //
 //  构建产物：Build\CircleWindow\Debug|Release\CircleWindow.exe
 // ============================================================================
-
-#include <windows.h>   // CreateEllipticRgn / SetWindowRgn / GetClientRect
 
 #include "DUI/DUI.h"
 
@@ -20,10 +18,10 @@ constexpr dui::Color kFill   = 0xB01E293B;  // 半透明深蓝（alpha 0xB0）
 constexpr dui::Color kBorder = 0xFF00FFFF;  // 不透明细线
 
 // rgn 是 GDI 硬裁剪（像素级阶梯，无 AA，边界会内凹 1~2 px）。让它从窗口边界
-// 让开 2 物理像素，自绘圆再内缩 6 DIP（覆盖阶梯内凹 + 1px AA 过渡带 + 余量），
-// 两条边之间留出全透明间隙：可见轮廓完全由 Canvas 的 SDF 圆决定，rgn 的硬边
-// 落在透明区里看不见，颗粒感就消失了。两个常量可按实际观感微调。
-constexpr int   kRgnInsetPx   = 2;
+// 让开 2 DIP（框架换算物理像素），自绘圆再内缩 6 DIP（覆盖阶梯内凹 + 1px AA
+// 过渡带 + 余量），两条边之间留出全透明间隙：可见轮廓完全由 Canvas 的 SDF 圆
+// 决定，rgn 的硬边落在透明区里看不见，颗粒感就消失了。两个常量可按实际观感微调。
+constexpr float kRgnInsetDip  = 2.f;
 constexpr float kDrawInsetDip = 6.f;
 
 class CircleWindow final : public dui::Window {
@@ -78,25 +76,13 @@ protected:
             .FontSize(12.f).Color(0xFFFF0066)
             .TextAlign(dui::TextAlign::Center));
 
-        ApplyCircleRegion();
+        // 椭圆内接于内缩后的矩形：硬边落在透明间隙里；DPI 变化时框架重建
+        const float regionSide = kSize - kRgnInsetDip * 2.f;
+        SetEllipseRegion(dui::Rect{kRgnInsetDip, kRgnInsetDip, regionSide, regionSide});
     }
-
-    void OnDpiChanged(const dui::DpiChanged&) override { ApplyCircleRegion(); }
-    void OnStateChanged() override                     { ApplyCircleRegion(); }
 
     // 注意：这里**不需要**写 OnNcHitTest —— 根容器的 app-region: drag 已经
     // 让整个圆内成为拖动区（12-Windowing §6.2）。
-
-private:
-    void ApplyCircleRegion() {
-        HWND hwnd = NativeHandle();       // OnCreate 起有效
-        RECT rc{};
-        GetClientRect(hwnd, &rc);          // 物理像素，DPI 变化后必须重建
-        // 让出 kRgnInsetPx 像素，硬裁剪边不与窗口边界相切；可见边缘交给自绘圆
-        HRGN rgn = CreateEllipticRgn(kRgnInsetPx, kRgnInsetPx,
-                                     rc.right - kRgnInsetPx, rc.bottom - kRgnInsetPx);
-        SetWindowRgn(hwnd, rgn, TRUE);     // rgn 所有权移交系统，勿 DeleteObject
-    }
 };
 
 }  // namespace

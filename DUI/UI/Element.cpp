@@ -74,6 +74,14 @@ void Element::SetOverride(const StyleValue& nv) {
     MarkDirty(PropFlagsOf(nv.prop));
 }
 
+void Element::ClearOverride(Prop p) {
+    auto it = std::find_if(overrides_.begin(), overrides_.end(),
+                           [p](const StyleValue& v) { return v.prop == p; });
+    if (it == overrides_.end()) return;
+    overrides_.erase(it);
+    MarkDirty(PropFlagsOf(p));
+}
+
 void Element::SetState(State s, bool on) {
     const uint32_t mask = static_cast<uint32_t>(s);
     const uint32_t next = on ? (states_ | mask) : (states_ & ~mask);

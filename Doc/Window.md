@@ -124,7 +124,7 @@ bar->AddChild<dui::Panel>(dui::Style().FlexGrow(1.f));   // 弹性占位：按�
 
 ### 3.2 标题栏按钮
 
-框架内置**矢量图标**（`dui::Icon` / `dui::IconName`），不依赖字体 / 位图，尺寸随 `Style().Width/Height` 自由变化：
+框架内置图标（`dui::Icon` / `dui::IconName`）用系统自带的 Segoe MDL2 Assets 字体字形渲染（缺失时回退自绘矢量），零外部资源依赖，尺寸随 `Style().Width/Height` 自由变化：
 
 ```cpp
 dui::Panel* MakeIconButton(dui::Panel* bar, dui::IconName name, dui::Color hoverBg) {

@@ -6,7 +6,7 @@
 
 落地位置（2026-11-11 目录收敛，ADR-028）：L1 在 `DUI/Graphics/`（`TextEngine.*` / `GlyphAtlas.*`），L2 在 `DUI/UI/`（`RichDoc*` / `CssValue.*`），L3 在 `DUI/UI/RichEditor.*`。
 
-**面向使用者的完整指南见 [Font.md](../Font.md)**（系统字体、自定义字体文件、exe 内置字体、字体图标、内置矢量图标）。
+**面向使用者的完整指南见 [Font.md](../Font.md)**（系统字体、自定义字体文件、exe 内置字体、字体图标、内置图标）。
 
 ## 1. 需求
 

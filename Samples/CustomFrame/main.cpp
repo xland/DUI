@@ -33,7 +33,7 @@ namespace {
 // ---- 标题栏几何（DIP）----
 constexpr float kTitleBarHeight = 36.f;
 constexpr float kButtonWidth    = 46.f;  // 标题栏按钮宽度
-constexpr float kIconSize       = 12.f;  // 矢量图标尺寸（Style().Width/Height）
+constexpr float kIconSize       = 12.f;  // 图标字号（Icon::SetFontSize）
 
 // ---- 配色（0xAARRGGBB）----
 constexpr dui::Color kTitleBarBg   = 0xFF2B2B33;
@@ -128,7 +128,7 @@ protected:
     // 窗口的 resizable = true 已经让框架接管了拖动与缩放（12-Windowing §6.2）。
 
 private:
-    // 标题栏图标按钮：Panel 底板（承载 hover 底色）+ 内部 dui::Icon（矢量自绘）
+    // 标题栏图标按钮：Panel 底板（承载 hover 底色）+ 内部 dui::Icon（MDL2 字体图标）
     // iconOut 非空时回传图标控件（最大化按钮要按窗口状态换图样）
     dui::Panel* MakeIconButton(dui::Panel* bar, dui::IconName name,
                                 dui::Color hoverBg, dui::Icon** iconOut) {
@@ -143,9 +143,8 @@ private:
             // "拖标题栏"，按钮收不到鼠标消息，永远点不动
             .AppRegion(dui::AppRegion::NoDrag));
         btn->When(dui::State::Hover, dui::Style().Background(hoverBg));
-        dui::Icon* icon = btn->AddChild<dui::Icon>(dui::Style()
-            .Width(kIconSize).Height(kIconSize)
-            .Color(kIconColor));
+        dui::Icon* icon = btn->AddChild<dui::Icon>(dui::Style().Color(kIconColor));
+        icon->SetFontSize(kIconSize);
         icon->SetIcon(name);
         if (iconOut != nullptr) *iconOut = icon;
         return btn;

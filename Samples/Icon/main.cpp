@@ -1,28 +1,59 @@
 // ============================================================================
-//  Icon/main.cpp — 内置矢量图标示例
+//  Icon/main.cpp — 内置图标示例
 //
-//  演示：9 个 dui::IconName 图样、Style().Width/Height 自由尺寸、
-//        Color 继承 + When(State::Hover) 换色、SetIcon 运行时换图样。
-//  图标为框架自绘矢量（Painter 形状指令），不依赖字体或位图资源。
+//  演示：全部 56 个 dui::IconName 图样（9 个状态/窗口 + 47 个 MDL2 系统图标）、
+//        SetFontSize 控制尺寸、Color 继承 + When(State::Hover) 换色、
+//        SetIcon 运行时换图样、SetGlyph 直接用码位。
+//  图标优先用系统 Segoe MDL2 Assets 字体字形渲染，字体缺失时回退框架自绘矢量。
 //
 //  构建产物：Build\Icon\Debug|Release\Icon.exe
 // ============================================================================
 
 #include <windows.h>
 
+#include <algorithm>
+#include <iterator>
+
 #include "DUI/DUI.h"
 
 namespace {
 
+// 全部内置图样：名称即 dui::IconName 成员，前 9 个有矢量回退，其余仅字体渲染。
 static const dui::IconName kNames[] = {
-    dui::IconName::Check, dui::IconName::CheckChecked,
-    dui::IconName::Radio, dui::IconName::RadioChecked,
-    dui::IconName::Minimize, dui::IconName::Restore,
-    dui::IconName::Maximize, dui::IconName::Close, dui::IconName::Search,
+    // 状态 / 窗口（有矢量回退）
+    dui::IconName::Check,        dui::IconName::CheckChecked,
+    dui::IconName::Radio,        dui::IconName::RadioChecked,
+    dui::IconName::Minimize,     dui::IconName::Restore,
+    dui::IconName::Maximize,     dui::IconName::Close,        dui::IconName::Search,
+    // MDL2 系统图标（仅字体渲染）
+    dui::IconName::Ringer,       dui::IconName::Repeat,       dui::IconName::Sync,
+    dui::IconName::Recent,       dui::IconName::Home,         dui::IconName::Page,
+    dui::IconName::Power,        dui::IconName::Color,        dui::IconName::Calendar,
+    dui::IconName::Paste,        dui::IconName::Copy,         dui::IconName::Play,
+    dui::IconName::Pause,        dui::IconName::PageLeft,     dui::IconName::PageRight,
+    dui::IconName::Save,         dui::IconName::Delete,       dui::IconName::Up,
+    dui::IconName::Down,         dui::IconName::Add,          dui::IconName::Remove,
+    dui::IconName::Lock,         dui::IconName::Share,        dui::IconName::Setting,
+    dui::IconName::Contact,      dui::IconName::Unpin,        dui::IconName::Pinned,
+    dui::IconName::Microphone,   dui::IconName::Volume,       dui::IconName::ChevronLeft,
+    dui::IconName::ChevronRight, dui::IconName::System,       dui::IconName::Globe,
+    dui::IconName::Error,        dui::IconName::Unlock,       dui::IconName::CircleBlock,
+    dui::IconName::Add2,         dui::IconName::Remove2,      dui::IconName::Progress,
+    dui::IconName::FavoriteStar, dui::IconName::FavoriteStarFill, dui::IconName::HalfStar,
+    dui::IconName::Article,      dui::IconName::QRCode,       dui::IconName::CompletedSolid,
+    dui::IconName::Heart,        dui::IconName::HeartFill,
 };
 static const wchar_t* kLabels[] = {
     L"Check", L"CheckChecked", L"Radio", L"RadioChecked", L"Minimize",
     L"Restore", L"Maximize", L"Close", L"Search",
+    L"Ringer", L"Repeat", L"Sync", L"Recent", L"Home", L"Page", L"Power", L"Color",
+    L"Calendar", L"Paste", L"Copy", L"Play", L"Pause", L"PageLeft", L"PageRight",
+    L"Save", L"Delete", L"Up", L"Down", L"Add", L"Remove", L"Lock", L"Share",
+    L"Setting", L"Contact", L"Unpin", L"Pinned",
+    L"Microphone", L"Volume", L"ChevronLeft", L"ChevronRight", L"System",
+    L"Globe", L"Error", L"Unlock", L"CircleBlock", L"Add2",
+    L"Remove2", L"Progress", L"FavoriteStar", L"FavoriteStarFill", L"HalfStar",
+    L"Article", L"QRCode", L"CompletedSolid", L"Heart", L"HeartFill",
 };
 
 void NewCaption(dui::Panel* parent, const wchar_t* text) {
@@ -33,9 +64,9 @@ class IconWindow final : public dui::Window {
 public:
     IconWindow()
         : dui::Window(dui::WindowOptions{
-              .title  = L"Icon · 内置矢量图标",
+              .title  = L"Icon · 内置图标（MDL2 字体）",
               .width  = 900.f,
-              .height = 600.f,
+              .height = 1180.f,
           }) {}
 
 protected:
@@ -49,43 +80,57 @@ protected:
             .Color(0xFF222222)
             .FontSize(13.f));
 
-        root->AddChild<dui::Text>(L"内置矢量图标", dui::Style()
+        root->AddChild<dui::Text>(L"内置图标（MDL2 字体）", dui::Style()
             .FontSize(18.f).FontWeight(dui::FontWeight::SemiBold));
 
-        // ---- 9 个图样一览 -----------------------------------------------------
-        NewCaption(root, L"9 个内置图样（20×20）；名称用强类型 dui::IconName");
-        for (int r = 0; r < 3; ++r) {
+        // ---- 全部图样一览（一个网格）-----------------------------------------
+        NewCaption(root, L"56 个内置图样（字号 22）；名称用强类型 dui::IconName，前 9 个有矢量回退");
+        constexpr int kCols = 5;
+        for (int start = 0; start < static_cast<int>(std::size(kNames)); start += kCols) {
             dui::Panel* line = root->AddChild<dui::Panel>(dui::Style()
                 .FlexDirection(dui::FlexDirection::Row)
                 .Gap(8.f));
-            for (int c = 0; c < 3; ++c) {
-                const int i = r * 3 + c;
+            const int end = std::min(start + kCols, static_cast<int>(std::size(kNames)));
+            for (int i = start; i < end; ++i) {
                 dui::Panel* cell = line->AddChild<dui::Panel>(dui::Style()
-                    .Width(200.f).Height(52.f)
+                    .Width(164.f).Height(42.f)
                     .FlexDirection(dui::FlexDirection::Row)
                     .AlignItems(dui::Align::Center)
-                    .Gap(12.f)
-                    .Padding(dui::Thickness(6.f, 12.f))
+                    .Gap(8.f)
+                    .Padding(dui::Thickness(4.f, 10.f))
                     .Background(0xFFFFFFFF)
                     .CornerRadius(4.f));
-                cell->AddChild<dui::Icon>(dui::Style()
-                    .Width(20.f).Height(20.f).Color(0xFF2563EB))
-                    ->SetIcon(kNames[i]);
-                cell->AddChild<dui::Text>(kLabels[i], dui::Style().FontSize(12.f));
+                dui::Icon* icon = cell->AddChild<dui::Icon>(dui::Style().Color(0xFF2563EB));
+                icon->SetFontSize(22.f);
+                icon->SetIcon(kNames[i]);
+                cell->AddChild<dui::Text>(kLabels[i], dui::Style().FontSize(11.f));
             }
         }
 
-        // ---- 尺寸：只由 Style().Width/Height 决定 -----------------------------
-        NewCaption(root, L"尺寸：Style().Width/Height 自由定义，描边按尺寸等比缩放");
+        // ---- 字号：SetFontSize 决定尺寸（自然尺寸 = 字号）---------------------
+        NewCaption(root, L"字号：SetFontSize() 决定字形与自然盒尺寸（不设字号时默认 16）");
         dui::Panel* sizes = root->AddChild<dui::Panel>(dui::Style()
             .FlexDirection(dui::FlexDirection::Row)
             .AlignItems(dui::Align::Center)
             .Gap(20.f)
             .Height(60.f));
         for (float sz : {16.f, 24.f, 32.f, 48.f}) {
-            sizes->AddChild<dui::Icon>(dui::Style()
-                .Width(sz).Height(sz).Color(0xFF1F2937))
-                ->SetIcon(dui::IconName::Search);
+            dui::Icon* icon = sizes->AddChild<dui::Icon>(dui::Style().Color(0xFF1F2937));
+            icon->SetFontSize(sz);
+            icon->SetIcon(dui::IconName::Search);
+        }
+
+        // ---- 自定义码位：SetGlyph 直接用 MDL2 码位 -----------------------------
+        NewCaption(root, L"自定义码位：SetGlyph(码位) 直接用系统字体图标（默认 MDL2）");
+        dui::Panel* glyphRow = root->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row)
+            .AlignItems(dui::Align::Center)
+            .Gap(20.f)
+            .Height(60.f));
+        for (wchar_t cp : {L'\uE700' /*Menu*/, L'\uE8FB' /*Accept*/, L'\uE711' /*Cancel*/, L'\uE721' /*Search*/}) {
+            dui::Icon* icon = glyphRow->AddChild<dui::Icon>(dui::Style().Color(0xFF059669));
+            icon->SetFontSize(28.f);
+            icon->SetGlyph(cp);
         }
 
         // ---- 颜色：Color 继承 + hover 变体 ------------------------------------
@@ -96,8 +141,8 @@ protected:
             .Gap(16.f)
             .Height(48.f)
             .Color(0xFF374151));
-        dui::Icon* hoverIcon = colorRow->AddChild<dui::Icon>(dui::Style()
-            .Width(32.f).Height(32.f));
+        dui::Icon* hoverIcon = colorRow->AddChild<dui::Icon>(dui::Style());
+        hoverIcon->SetFontSize(32.f);
         hoverIcon->SetIcon(dui::IconName::Close);
         hoverIcon->When(dui::State::Hover, dui::Style().Color(0xFFE81123));
         colorRow->AddChild<dui::Text>(L"悬停左侧图标变红（Color 由父级继承）");
@@ -113,8 +158,8 @@ protected:
             .Background(0xFFFFFFFF)
             .CornerRadius(4.f)
             .Cursor(dui::Cursor::Hand));
-        dui::Icon* sw = toggle->AddChild<dui::Icon>(dui::Style()
-            .Width(24.f).Height(24.f).Color(0xFF2563EB));
+        dui::Icon* sw = toggle->AddChild<dui::Icon>(dui::Style().Color(0xFF2563EB));
+        sw->SetFontSize(24.f);
         sw->SetIcon(dui::IconName::Check);
         dui::Text* hint = toggle->AddChild<dui::Text>(L"未选中");
         toggle->OnClick([sw, hint](dui::PointerEvent&) {

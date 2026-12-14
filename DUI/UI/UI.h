@@ -6,7 +6,7 @@
 //    UI/Element.h  元素树节点（树结构、状态位、本地覆盖、点击绑定）
 //    UI/Panel.h    容器基类（AddChild 创建即定型）
 //    UI/Text.h     文本控件 + Button
-//    UI/Icon.h     内置矢量图标（IconName + Icon 控件）
+//    UI/Icon.h     内置图标（Segoe MDL2 Assets 字体图标 + 矢量回退；IconName / Icon）
 //    UI/TextBox.h  文本编辑控件（TextBox 单行 / TextArea 多行 / 密码掩码）
 //    UI/Image.h    图像控件（位图；Windows 内置解码器格式）
 //    UI/Gif.h      动画图像控件（Pause / Play / Stop / SetLoopCount）

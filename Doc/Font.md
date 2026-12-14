@@ -279,23 +279,48 @@ static const dui::String family = [&]() -> dui::String {
 
 ---
 
-## 6. 框架内置矢量图标（`dui::Icon`）
+## 6. 框架内置图标（`dui::Icon`）
 
-### 6.1 9 个图样
+### 6.1 内置名称一览
 
-| `dui::IconName`                               | 用途                     |
-| --------------------------------------------- | ------------------------ |
-| `Check` / `CheckChecked`                      | 复选框（未选 / 选中）    |
-| `Radio` / `RadioChecked`                      | 单选框                   |
-| `Minimize` / `Maximize` / `Restore` / `Close` | 窗口按钮（自绘标题栏用） |
-| `Search`                                      | 搜索                     |
+`dui::Icon` 用 Win10+ 系统自带的 **Segoe MDL2 Assets** 字体渲染 PUA 码位。前 9 个状态/窗口图样在字体缺失时有矢量回退；其余 MDL2 系统图标仅字体渲染（无矢量回退）。
+
+**状态 / 窗口图样（有矢量回退）**
+
+| `dui::IconName`                               | 用途                     | MDL2 码位                     |
+| --------------------------------------------- | ------------------------ | ----------------------------- |
+| `Check` / `CheckChecked`                      | 复选框（未选 / 选中）    | `E739` / `E73A`               |
+| `Radio` / `RadioChecked`                      | 单选框                   | `ECCA` / `ECCB`               |
+| `Minimize` / `Maximize` / `Restore` / `Close` | 窗口按钮（自绘标题栏用） | `E921` / `E922` / `E923` / `E8BB` |
+| `Search`                                      | 搜索                     | `E721`                        |
+
+**MDL2 系统图标（仅字体渲染）**
+
+| `dui::IconName` | 码位 | `dui::IconName` | 码位 | `dui::IconName` | 码位 |
+| --------------- | ---- | --------------- | ---- | --------------- | ---- |
+| `Ringer`    | `EA8F` | `Repeat`    | `E8EE` | `Sync`      | `E895` |
+| `Recent`    | `E823` | `Home`      | `E80F` | `Page`      | `E7C3` |
+| `Power`     | `E7E8` | `Color`     | `E790` | `Calendar`  | `E787` |
+| `Paste`     | `E77F` | `Copy`      | `E8C8` | `Play`      | `E768` |
+| `Pause`     | `E769` | `PageLeft`  | `E760` | `PageRight` | `E761` |
+| `Save`      | `E74E` | `Delete`    | `E74D` | `Up`        | `E74A` |
+| `Down`      | `E74B` | `Add`       | `ECC8` | `Remove`    | `ECC9` |
+| `Lock`      | `E72E` | `Share`     | `E72D` | `Setting`   | `E713` |
+| `Contact`   | `E77B` | `Unpin`     | `E77A` | `Pinned`    | `E840` |
+| `Microphone`| `E720` | `Volume`    | `E767` | `ChevronLeft` | `E76B` |
+| `ChevronRight` | `E76C` | `System` | `E770` | `Globe`     | `E774` |
+| `Error`     | `E783` | `Unlock`    | `E785` | `CircleBlock` | `F140` |
+| `Add2`      | `F164` | `Remove2`   | `F166` | `Progress`  | `F16A` |
+| `FavoriteStar` | `E734` | `FavoriteStarFill` | `E735` | `HalfStar` | `F0E7` |
+| `Article`   | `F000` | `QRCode`    | `ED14` | `CompletedSolid` | `EC61` |
+| `Heart`     | `EB51` | `HeartFill` | `EB52` |             |        |
 
 ### 6.2 用法
 
 ```cpp
 dui::Icon* icon = cell->AddChild<dui::Icon>(dui::Style()
-    .Width(20.f).Height(20.f)
     .Color(0xFF2563EB));          // 颜色是继承属性
+icon->SetFontSize(20.f);          // 字号 = 尺寸（默认 16，不设则用默认值）
 icon->SetIcon(dui::IconName::Check);
 
 // 悬停换色
@@ -305,23 +330,37 @@ icon->When(dui::State::Hover, dui::Style().Color(0xFFE81123));
 icon->SetIcon(checked ? dui::IconName::Check : dui::IconName::CheckChecked);
 ```
 
-- **尺寸**：`Style().Width/Height` 自由定义；不设时自然尺寸 16×16 DIP；
-- **描边**：按盒尺寸**等比缩放**（16px 与 48px 的线宽比例一致）；
-- **实现**：全部由矢量形状指令绘制 → 不依赖字体、不依赖位图资源、任意尺寸不失真。
+直接用任意 MDL2 码位（`SetGlyph`），或指定其他系统字体族：
 
-![示例 FNT-4：框架内置矢量图标](Font/FNT-4.png)
+```cpp
+icon->SetGlyph(0xE700);                    // Menu，MDL2 默认字体
+icon->SetGlyph(0xE8FB, L"Segoe MDL2 Assets"); // 等价的显式字体族写法
+icon->SetGlyph(0xE721, L"Segoe Fluent Icons"); // Win11 的 Fluent 字体（码位须该族存在）
+```
+
+完整码位表与说明见微软官方文档：[Segoe UI Symbol 和 Segoe MDL2 Assets 图标字体](https://learn.microsoft.com/zh-cn/windows/apps/design/iconography/segoe-ui-symbol-font)（含每个图标的名称与 Unicode 值，可据此检索码位）。注意：`E0-`～`E5-` 段的码位被官方标记为旧版、不建议新代码使用；Win11 起官方推荐改用 [Segoe Fluent Icons](https://learn.microsoft.com/zh-cn/windows/apps/design/iconography/segoe-fluent-icons-font)，`SetGlyph` 传其码位并把 `family` 设为 `L"Segoe Fluent Icons"` 即可。
+
+- `SetGlyph` 的 `family` 是**指针只存不拷**，传字面量或长生命周期串；传 `nullptr` = MDL2；
+- 自定义码位与 MDL2 系统图标无矢量回退（字体缺失就不画）；9 个状态/窗口图样仍有矢量回退；
+- `Name()` 在 `SetGlyph` 后返回 `IconName::None`，`Glyph()` 返回当前码位。
+
+- **尺寸**：`SetFontSize(size)` 一处控制字形与自然盒尺寸（默认 16 DIP），无需分别设 Width/Height；显式 Width/Height 仍可覆盖布局盒；字号变化触发重排；
+- **实现**：优先走 MDL2 字体字形（`text::Engine::Shape` + `Draw`，行高贴紧 em、段落盒居中）；字体不存在或 DWrite 不可用时回退到矢量形状指令 → 始终零外部资源依赖；
+- **颜色**：走继承的 `Color`，支持悬停变体。
+
+![示例 FNT-4：框架内置图标](Font/FNT-4.png)
 
 ### 6.3 什么时候用哪个
 
-|          | 内置 `dui::Icon`           | 字体图标（iconfont）           |
-| -------- | -------------------------- | ------------------------------ |
-| 图样数量 | 9 个固定                   | 几十上百个（一个字体文件打包） |
-| 资源     | 零依赖                     | 需要字体文件                   |
-| 任意尺寸 | ✅ 矢量等比                | ✅ 字号缩放（但小尺寸会糊）    |
-| 颜色     | `Color`（继承 / 悬停变体） | `Color`                        |
-| 适合     | 勾选 / 单选 / 窗口按钮     | 业务图标集                     |
+|          | 内置 `dui::Icon`                       | 字体图标（iconfont）           |
+| -------- | -------------------------------------- | ------------------------------ |
+| 图样数量 | 9 个状态/窗口名 + 47 个 MDL2 图标名 + 任意码位 | 几十上百个（一个字体文件打包） |
+| 资源     | 零依赖（系统字体 + 矢量回退）      | 需要字体文件                   |
+| 任意尺寸 | ✅ 字号 / 矢量回退缩放            | ✅ 字号缩放（但小尺寸会糊）    |
+| 颜色     | `Color`（继承 / 悬停变体）          | `Color`                        |
+| 适合     | 勾选 / 单选 / 窗口按钮             | 业务图标集                     |
 
-**勾选框、单选框、窗口按钮 → 用内置 Icon**（形状精确、状态齐全）；**几十个业务图标 → 用 iconfont**（一个字体文件搞定）。
+**勾选框、单选框、窗口按钮 → 用内置 Icon**（状态齐全、零资源依赖）；**几十个业务图标 → 用 iconfont**（一个字体文件搞定）。
 
 ---
 

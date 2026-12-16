@@ -367,6 +367,29 @@ Done:
     return ok;
 }
 
+bool SavePngFile(const wchar_t* path, const DecodedImage& img, String* err) {
+    if (path == nullptr || *path == L'\0') {
+        SetErr(err, L"empty path");
+        return false;
+    }
+    std::vector<uint8_t> bytes;
+    if (!EncodePng(img, bytes, err)) return false;
+    HANDLE h = ::CreateFileW(path, GENERIC_WRITE, 0, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        SetErr(err, L"cannot create output file");
+        return false;
+    }
+    DWORD written = 0;
+    const BOOL ok = ::WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    ::CloseHandle(h);
+    if (!ok || written != bytes.size()) {
+        SetErr(err, L"cannot write output file");
+        return false;
+    }
+    return true;
+}
+
 bool DecodeAnimatedImageFile(const wchar_t* path, DecodedAnimation& out, String* err) {
     if (path == nullptr || *path == L'\0') {
         SetErr(err, L"empty path");

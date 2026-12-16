@@ -150,6 +150,10 @@ public:
     void SetRoundRectRegion(Rect r, float radiusDip);
     void SetEllipseRegion(Rect r);    // 宽高相等即正圆
     void SetPolygonRegion(const std::vector<Vec2>& ptsDip);
+    // 整窗挖掉一个矩形洞（holeDip 为窗口左上角原点的 DIP 矩形）：
+    // 洞内区域不再属于窗口，鼠标/滚轮落到下层窗口。等价于调用
+    // SetPolygonRegion 传入「整窗减 hole」的复合轮廓，但无需手工拼点。
+    void SetHoleRegion(Rect holeDip);
     void ClearRegion();               // 恢复矩形窗口
     void SetRegion(HRGN rgn);         // 逃生口：自建 GDI 区域交框架接管；
                                       // 进入手动模式，之后不再自动重建。

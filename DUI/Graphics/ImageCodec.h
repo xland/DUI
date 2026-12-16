@@ -35,6 +35,10 @@ bool DecodeImageMemory(const void* data, uint32_t size, DecodedImage& out, Strin
 // 注意 stride 按 width*4 传入（WIC 要求 4 字节对齐，BGRA8 天然满足）。
 bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err = nullptr);
 
+// 编码为 PNG 并直接写入文件（已存在文件覆盖；父目录需已存在）。
+// 复用 EncodePng 的编码路径，只是落盘由本函数负责；失败返回 false。
+bool SavePngFile(const wchar_t* path, const DecodedImage& img, String* err = nullptr);
+
 // ---- SVG（Direct2D 内置解析，Win10 1703+；实现在 Graphics/SvgRaster.cpp）----
 // 读文件字节（Win32 文件读取放 Graphics 层，UI 层不直接依赖 Windows API）
 bool ReadSvgFile(const wchar_t* path, std::vector<uint8_t>& out, String* err = nullptr);

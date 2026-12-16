@@ -211,6 +211,18 @@ void Window::SetPolygonRegion(const std::vector<Vec2>& ptsDip) {
     RefreshRegion();
 }
 
+void Window::SetHoleRegion(Rect holeDip) {
+    // 与 SetPolygonRegion 同一套 DIP/原点约定：外圈按顺时针绕整窗，
+    // 内圈用零宽切口接到外圈、再反向绕洞，ALTERNATE 奇偶填充把内圈变洞。
+    // 外圈尺寸取窗口当前客户区——框架会按窗口实际大小换算物理像素。
+    const Vec2 cs = ClientSizeDip();
+    const float w = cs.x, h = cs.y;
+    const float l = holeDip.x, t = holeDip.y;
+    const float r = holeDip.Right(), b = holeDip.Bottom();
+    SetPolygonRegion({ { 0.f, t }, { 0.f, 0.f }, { w, 0.f }, { w, h }, { 0.f, h },
+                       { 0.f, t }, { l, t }, { l, b }, { r, b }, { r, t }, { l, t } });
+}
+
 void Window::ClearRegion() {
     regionKind_ = RegionKind::None;
     RefreshRegion();

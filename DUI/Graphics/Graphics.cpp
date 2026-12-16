@@ -1110,13 +1110,19 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
 
             uint8_t* out = dst + written;
             if (c.op == static_cast<uint32_t>(PaintOp::Rect)) {
-                // 与 ShadowRoundRect 同规则：边界取整到整数物理像素，背景与投影
-                // 共用同一条 d=0 边界，四边采样相位一致。
-                const float x0 = std::round((c.p[0] + st.originDipX) * scale);
-                const float y0 = std::round((c.p[1] + st.originDipY) * scale);
-                const float x1 = std::round((c.p[0] + st.originDipX + c.p[2]) * scale);
-                const float y1 = std::round((c.p[1] + st.originDipY + c.p[3]) * scale);
-                const float w = x1 - x0, h = y1 - y0;
+                // 边界取整到整数物理像素：四边各自 round 会让"同心内缩的矩形"
+                // （如用两层背景模拟 1px 边框）上下/左右露出的宽度一边 1px、一边 2px
+                // ——小数相位下 round(y) 与 round(y+h) 的方向不一致。改为先取整物理
+                // 尺寸、再以中心对称定位：同心矩形中心相同、尺寸差为整数时，四边露出
+                // 的宽度恒为整数且对称。与 StrokeRoundRect / ShadowRoundRect 同属
+                // "边界对齐"这一类修正，只是这条填充路径此前漏掉。
+                const float cxPhys = (c.p[0] + c.p[2] * 0.5f + st.originDipX) * scale;
+                const float cyPhys = (c.p[1] + c.p[3] * 0.5f + st.originDipY) * scale;
+                const float w = std::round(c.p[2] * scale);
+                const float h = std::round(c.p[3] * scale);
+                const float x0 = std::round(cxPhys - w * 0.5f);
+                const float y0 = std::round(cyPhys - h * 0.5f);
+                const float x1 = x0 + w, y1 = y0 + h;
                 float rr[4] = {c.p[4] * scale, c.p[5] * scale, c.p[6] * scale, c.p[7] * scale};
                 for (int i = 0; i < 4; ++i) if (rr[i] < 1.f) rr[i] = 0.f;
                 ClampRadii(rr, w, h);

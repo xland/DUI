@@ -7,7 +7,7 @@
 //    → OnPaint 用 Painter 的矩形 / 形状指令自绘（DIP 坐标 + scale）
 //    → HandlePointerDown/Move/Up + SetCapture 实现拖拽
 //    → InvalidatePaint 只标 Paint 脏（不重排）刷新
-//    → ResolveProperty 读样式属性，配合 Element::When 状态变体
+//    → ResolveProperty 读样式属性，配合 Style::When 状态变体
 //    → OnChanged 把值变化交给外部（控件不耦合业务 UI）
 //
 //  构建产物：Build\CustomCtrl\Debug|Release\CustomCtrl.exe
@@ -130,8 +130,8 @@ protected:
 
         ValueSlider* slider = card->AddChild<ValueSlider>(dui::Style()
             .Background(0xFFEFEFEF).CornerRadius(6.f).Padding(4.f)
-            .Color(0xFF0064B4));
-        slider->When(dui::State::Hover, dui::Style().Color(0xFFD40000));
+            .Color(0xFF0064B4)
+            .When(dui::State::Hover, dui::Style().Color(0xFFD40000)));
 
         dui::Text* readout = card->AddChild<dui::Text>(L"", dui::Style().FontSize(13.f));
         auto Show = [readout](float v) {

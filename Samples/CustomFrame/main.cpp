@@ -141,8 +141,8 @@ private:
             .Cursor(dui::Cursor::Hand)
             // no-drag：从标题栏的拖动区里挖洞 —— 否则点击会被系统当成
             // "拖标题栏"，按钮收不到鼠标消息，永远点不动
-            .AppRegion(dui::AppRegion::NoDrag));
-        btn->When(dui::State::Hover, dui::Style().Background(hoverBg));
+            .AppRegion(dui::AppRegion::NoDrag)
+            .When(dui::State::Hover, dui::Style().Background(hoverBg)));
         dui::Icon* icon = btn->AddChild<dui::Icon>(dui::Style().Color(kIconColor));
         icon->SetFontSize(kIconSize);
         icon->SetIcon(name);

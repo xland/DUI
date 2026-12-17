@@ -133,8 +133,8 @@ dui::Panel* MakeIconButton(dui::Panel* bar, dui::IconName name, dui::Color hover
         .AlignItems(dui::Align::Center)
         .JustifyContent(dui::Justify::Center)
         .Cursor(dui::Cursor::Hand)
-        .AppRegion(dui::AppRegion::NoDrag));   // ← 挖洞：按钮不被标题栏的拖动区吃掉
-    btn->When(dui::State::Hover, dui::Style().Background(hoverBg));   // 悬停底色
+        .AppRegion(dui::AppRegion::NoDrag)     // ← 挖洞：按钮不被标题栏的拖动区吃掉
+        .When(dui::State::Hover, dui::Style().Background(hoverBg)));   // 悬停底色
     dui::Icon* icon = btn->AddChild<dui::Icon>(dui::Style()
         .Width(12.f).Height(12.f).Color(0xFFC9C9D1));
     icon->SetIcon(name);

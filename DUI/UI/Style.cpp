@@ -5,14 +5,28 @@
 
 #include "UI/Style.h"
 
+#include <cstring>
+
 namespace dui {
+
+// ---------------------------------------------------------------------------
+// 派生
+// ---------------------------------------------------------------------------
+
+Style Style::Derive(const Style& base) {
+    Style s;
+    // 经全局表 Intern：基样式被冻结成共享实例，派生样式以 shared_ptr 持有，
+    // 不再要求基样式静态期存活；相同内容的基命中同一实例，派生样式继续合并。
+    s.parent_ = SharedStyleInterner().Intern(base);
+    return s;
+}
 
 // ---------------------------------------------------------------------------
 // 声明集查询
 // ---------------------------------------------------------------------------
 
 const StyleValue* Style::Find(Prop p) const {
-    for (const Style* s = this; s != nullptr; s = s->parent_) {
+    for (const Style* s = this; s != nullptr; s = s->parent_.get()) {
         for (const StyleValue& v : s->decls_) {
             if (v.prop == p) return &v;
         }
@@ -22,7 +36,7 @@ const StyleValue* Style::Find(Prop p) const {
 
 const std::vector<GridTrack>* Style::FindTracks(Prop p) const noexcept {
     const bool cols = p == Prop::GridTemplateColumns;
-    for (const Style* s = this; s != nullptr; s = s->parent_) {
+    for (const Style* s = this; s != nullptr; s = s->parent_.get()) {
         const std::vector<GridTrack>& t = cols ? s->gridCols_ : s->gridRows_;
         if (!t.empty()) return &t;
     }
@@ -30,7 +44,7 @@ const std::vector<GridTrack>* Style::FindTracks(Prop p) const noexcept {
 }
 
 const LinearGradient* Style::FindGradient() const noexcept {
-    for (const Style* s = this; s != nullptr; s = s->parent_) {
+    for (const Style* s = this; s != nullptr; s = s->parent_.get()) {
         if (s->hasGradient_) return &s->gradient_;
     }
     return nullptr;
@@ -239,6 +253,145 @@ Style& Style::Shadow(float blurDip, dui::Color color, float offsetXDip, float of
     v.extra[0] = offsetXDip;
     v.extra[1] = offsetYDip;
     return *this;
+}
+
+// ---------------------------------------------------------------------------
+// 状态变体（差异集挂在样式方案上，随方案一起被 hash-cons 共享）
+// ---------------------------------------------------------------------------
+
+Style& Style::When(State s, const Style& variant) {
+    for (auto& [state, v] : variants_) {
+        if (state == s) { v = variant; return *this; }   // 同状态后设覆盖先设
+    }
+    variants_.emplace_back(s, variant);
+    return *this;
+}
+
+const Style* Style::StateVariant(State s) const noexcept {
+    for (const auto& [state, v] : variants_) {
+        if (state == s) return &v;
+    }
+    return nullptr;
+}
+
+uint32_t Style::VariantFlags(State s) const noexcept {
+    const Style* variant = StateVariant(s);
+    if (variant == nullptr) return 0;
+    uint32_t flags = 0;
+    for (const Style* cur = variant; cur != nullptr; cur = cur->parent_.get()) {
+        for (const StyleValue& d : cur->decls_) flags |= PropFlagsOf(d.prop);
+    }
+    return flags;
+}
+
+// ---------------------------------------------------------------------------
+// 内容寻址（hash-cons）——浮点按位比较/哈希，避免 -0 与 NaN 的歧义
+// ---------------------------------------------------------------------------
+
+namespace {
+
+uint32_t Bits(float f) noexcept {
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+void HashCombine(size_t& seed, size_t v) noexcept {
+    // boost::hash_combine 同款：seed ^= v + 0x9e3779b9 + (seed<<6) + (seed>>2)
+    seed ^= v + 0x9e3779b9u + (seed << 6) + (seed >> 2);
+}
+
+void HashValue(size_t& seed, const StyleValue& v) noexcept {
+    HashCombine(seed, static_cast<size_t>(v.prop));
+    HashCombine(seed, Bits(v.f));
+    HashCombine(seed, v.u);
+    for (float e : v.extra) HashCombine(seed, Bits(e));
+    // family 是指针语义：只哈希指针值，两个不同串即使内容同也不合并（安全侧）
+    HashCombine(seed, reinterpret_cast<size_t>(v.family));
+}
+
+bool EqualValue(const StyleValue& a, const StyleValue& b) noexcept {
+    if (a.prop != b.prop || Bits(a.f) != Bits(b.f) || a.u != b.u) return false;
+    for (int i = 0; i < 3; ++i) if (Bits(a.extra[i]) != Bits(b.extra[i])) return false;
+    return a.family == b.family;
+}
+
+}  // namespace
+
+size_t Style::ContentHash() const noexcept {
+    size_t h = 0;
+    for (const StyleValue& v : decls_) HashValue(h, v);
+    for (const GridTrack& t : gridCols_) { HashCombine(h, static_cast<size_t>(t.kind)); HashCombine(h, Bits(t.value)); }
+    HashCombine(h, gridCols_.size());
+    for (const GridTrack& t : gridRows_) { HashCombine(h, static_cast<size_t>(t.kind)); HashCombine(h, Bits(t.value)); }
+    HashCombine(h, gridRows_.size());
+    if (hasGradient_) {
+        HashCombine(h, Bits(gradient_.angleDeg));
+        HashCombine(h, static_cast<size_t>(gradient_.spread));
+        for (const GradientStop& s : gradient_.stops) {
+            HashCombine(h, Bits(s.offset));
+            HashCombine(h, s.color);
+        }
+        HashCombine(h, gradient_.stops.size());
+    }
+    HashCombine(h, hasGradient_ ? 1u : 0u);
+    for (const auto& [state, v] : variants_) {
+        HashCombine(h, static_cast<size_t>(state));
+        HashCombine(h, v.ContentHash());
+    }
+    HashCombine(h, variants_.size());
+    HashCombine(h, reinterpret_cast<size_t>(parent_.get()));
+    HashCombine(h, reinterpret_cast<size_t>(name_));
+    return h;
+}
+
+bool Style::ContentEquals(const Style& o) const noexcept {
+    if (decls_.size() != o.decls_.size()) return false;
+    for (size_t i = 0; i < decls_.size(); ++i) {
+        if (!EqualValue(decls_[i], o.decls_[i])) return false;
+    }
+    if (gridCols_.size() != o.gridCols_.size() || gridRows_.size() != o.gridRows_.size()) return false;
+    for (size_t i = 0; i < gridCols_.size(); ++i) {
+        if (gridCols_[i].kind != o.gridCols_[i].kind || Bits(gridCols_[i].value) != Bits(o.gridCols_[i].value)) return false;
+    }
+    for (size_t i = 0; i < gridRows_.size(); ++i) {
+        if (gridRows_[i].kind != o.gridRows_[i].kind || Bits(gridRows_[i].value) != Bits(o.gridRows_[i].value)) return false;
+    }
+    if (hasGradient_ != o.hasGradient_) return false;
+    if (hasGradient_) {
+        if (Bits(gradient_.angleDeg) != Bits(o.gradient_.angleDeg) ||
+            gradient_.spread != o.gradient_.spread ||
+            gradient_.stops.size() != o.gradient_.stops.size()) return false;
+        for (size_t i = 0; i < gradient_.stops.size(); ++i) {
+            if (Bits(gradient_.stops[i].offset) != Bits(o.gradient_.stops[i].offset) ||
+                gradient_.stops[i].color != o.gradient_.stops[i].color) return false;
+        }
+    }
+    if (variants_.size() != o.variants_.size()) return false;
+    for (size_t i = 0; i < variants_.size(); ++i) {
+        if (variants_[i].first != o.variants_[i].first) return false;
+        if (!variants_[i].second.ContentEquals(o.variants_[i].second)) return false;
+    }
+    return parent_ == o.parent_ && name_ == o.name_;
+}
+
+std::shared_ptr<const Style> StyleInterner::Intern(const Style& s) {
+    const size_t h = s.ContentHash();
+    for (auto it = entries_.begin(); it != entries_.end(); ) {
+        if (it->style.expired()) { it = entries_.erase(it); continue; }  // 顺带回收过期项
+        if (it->hash == h) {
+            if (auto sp = it->style.lock(); sp && sp->ContentEquals(s)) return sp;
+        }
+        ++it;
+    }
+    auto sp = std::make_shared<const Style>(s);
+    entries_.push_back({h, sp});
+    return sp;
+}
+
+StyleInterner& SharedStyleInterner() noexcept {
+    static StyleInterner inst;
+    return inst;
 }
 
 }  // namespace dui

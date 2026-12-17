@@ -119,15 +119,15 @@ public:
     Element(const Element&) = delete;
     Element& operator=(const Element&) = delete;
 
-    // 静态外观：一律拷贝持有（Style 轻量、SetStyle 仅构建期调用）。
-    // 拷贝语义使 `dui::Style().Gap(20.f)` 这类链式临时可以直接传入不悬空；
-    // 派生链（parent_）与字体指针仍指向外部，生命周期契约不变（03-Style §2）
+    // 静态外观：内容寻址共享持有。相同内容的 Style 在全局表中只存一份，
+    // 多个元素共享同一 shared_ptr；最后一个使用者释放后自动回收（18-StyleSharing）。
+    // 链式临时 `dui::Style().Gap(20.f)` 直传安全（会被冻结成共享实例）。
+    // 派生链基样式由 Derive 经 Intern 共享持有、自动保活；仅字体族指针仍指向外部（03-Style §2）。
     void SetStyle(const Style& s) {
-        ownedStyle_ = std::make_unique<Style>(s);
-        style_ = ownedStyle_.get();
+        style_ = SharedStyleInterner().Intern(s);
         MarkDirty(kFlagLayout | kFlagPaint);
     }
-    const Style* StylePtr() const noexcept { return style_; }
+    const Style* StylePtr() const noexcept { return style_.get(); }
 
     // 运行时动态值（当前帧）；静态外观不要走这里（03-Style §6.1）。
     // 标量 / 枚举 / 颜色写 f·u 槽；Thickness 写 f + extra 三边；CornerRadii 写
@@ -203,11 +203,7 @@ public:
         return StartAnimation(prop.prop, kind, to, cfg);
     }
 
-    // 状态变体（03-Style §6.2）：每个状态一份差异集，状态位成立时立即生效、
-    // 不带过渡。同状态后设覆盖先设；返回 *this 便于连写多个状态。
-    // 变体随元素（不随 Style），因此可以用运行时数据构造，且不影响其它元素。
-    Element& When(State s, const Style& variant);
-    const Style* StateVariant(State s) const noexcept;
+    // 状态变体定义在 Style 方案上（Style::When），随方案共享；元素只持有状态位。
 
     // 状态位：相同值幂等（03-Style §6.2）；标脏按该状态变体的属性标志取并集
     // virtual：自绘外观的控件（Scroller 的滑块配色随悬停变）需在状态变化时刷新
@@ -531,8 +527,7 @@ protected:
     // Text 覆盖为排版占位（M3 估算，M5 换 DWrite）。
     virtual Vec2 MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) const;
 
-    const Style*               style_ = nullptr;
-    std::unique_ptr<Style>     ownedStyle_;   // SetStyle 拷贝持有的宿主
+    std::shared_ptr<const Style> style_;       // 共享样式方案（内容寻址，hash-cons）
     std::vector<StyleValue>    overrides_;    // 本地覆盖（级联第 3 层，稀疏）
     std::vector<StyleValue>    animated_;     // 动画值（级联第 1 层，稀疏）
     uint32_t                   states_ = 0;
@@ -551,7 +546,6 @@ private:
                                    const AnimConfig& cfg);
     void TickAnimations(uint64_t nowMs);
     void SetAnimatedValue(const StyleValue& v);   // 写动画值（级联第 1 层）并标脏
-    uint32_t StateVariantFlags(State s) const;   // 变体属性的失效标志并集
 
     // 成员函数 + 上下文 → std::function 的通用绑定（与 OnClick 同构）
     template <class E, class Ctx>
@@ -586,7 +580,6 @@ private:
     std::vector<Element*>      children_;     // 父持有子，析构递归删除
 
     void SetWindowTree(Window* w) noexcept;  // 自身+整棵子树统一挂/摘窗口
-    std::vector<std::pair<State, Style>> stateVariants_;   // 状态变体（级联第 2 层）
     std::vector<detail::AnimSlot> anims_;    // 活动补间（完成即移除，终值留在 animated_）
     Rect                       bounds_;       // Arrange 结果（相对父，DIP）
     Vec2                       measured_{};   // Measure 结果（外边距盒，含 margin）

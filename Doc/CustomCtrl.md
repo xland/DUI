@@ -102,10 +102,13 @@ const dui::CornerRadii radii =
 ### 2.6 状态变体
 
 ```cpp
-element->When(dui::State::Hover, dui::Style().Color(0xFF3B82F6));
+dui::Style style = dui::Style()
+    .Color(0xFF0064B4)
+    .When(dui::State::Hover, dui::Style().Color(0xFF3B82F6));
+element->SetStyle(style);
 ```
 
-状态变体是**立即生效的差异集**，**不带过渡**（要过渡用 `Animate`）。级联优先级：动画值 > 状态变体 > 本地 `Set()` > 元素 Style。
+状态变体定义在样式方案里，随方案共享；状态位仍在元素上，只决定当前取哪个变体。变体是**立即生效的差异集**，**不带过渡**（要过渡用 `Animate`）。级联优先级：动画值 > 状态变体 > 本地 `Set()` > 元素 Style。
 
 ---
 

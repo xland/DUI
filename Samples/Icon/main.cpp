@@ -143,10 +143,10 @@ protected:
             .Gap(16.f)
             .Height(48.f)
             .Color(0xFF374151));
-        dui::Icon* hoverIcon = colorRow->AddChild<dui::Icon>(dui::Style());
+        dui::Icon* hoverIcon = colorRow->AddChild<dui::Icon>(dui::Style()
+            .When(dui::State::Hover, dui::Style().Color(0xFFE81123)));
         hoverIcon->SetFontSize(32.f);
         hoverIcon->SetIcon(dui::IconName::Close);
-        hoverIcon->When(dui::State::Hover, dui::Style().Color(0xFFE81123));
         colorRow->AddChild<dui::Text>(L"悬停左侧图标变红（Color 由父级继承）");
 
         // ---- 运行时换图样 -----------------------------------------------------

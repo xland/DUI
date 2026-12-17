@@ -4,6 +4,8 @@
 //  每个 DemoXxx() 都是一个独立、可单独阅读的小示例：标题 + 卡片 + 按钮，
 //  控件和回调都写在函数内部，没有成员变量、没有跨示例状态。想看哪个功能
 //  就直接读那个函数，OnCreate 只是把示例名列一遍。
+//  两层滚动：每个示例列是定高 Scroller（列内内容超出则列内滚）；窗口根下再放
+//  一个 FlexGrow(1) 的 Scroller 兜住整张示例网格（总高超出窗口则整窗可滚）。
 //
 //  root 用 Row + FlexWrap(true) 自动排成示例网格；FontSize / Color 是继承
 //  属性，由 root 一次设好下传，所以单个示例里不需要重复写外观配置。
@@ -40,14 +42,15 @@ std::wstring RoundText(const wchar_t* what, int n) {
     return std::wstring(what) + L" 第 " + std::to_wstring(n) + L" 轮";
 }
 
-// 一列 = 一个示例；返回的容器用来放卡片与按钮。
+// 一列 = 一个示例；用定高 Scroller，列内内容超出时出滚动条。
+// FlexShrink(0) 保证视口不被子项压扁（否则内容一多视口跟着长，永远不会出滚动条）。
 // autoWidth=true 时不设 Width，列宽由子项自然尺寸决定（示例 9 用来演示回流）
-dui::Panel* Demo(dui::Panel* root, const wchar_t* title, bool autoWidth = false) {
+dui::Scroller* Demo(dui::Panel* root, const wchar_t* title, bool autoWidth = false) {
     dui::Style s;
-    s.Height(260.f).Gap(8.f).Padding(12.f)
+    s.Height(320.f).FlexShrink(0.f).Gap(8.f).Padding(12.f)
      .Background(0xFFFFFFFF).CornerRadius(6.f);
     if (!autoWidth) s.Width(240.f);
-    dui::Panel* col = root->AddChild<dui::Panel>(s);
+    dui::Scroller* col = root->AddChild<dui::Scroller>(s);
     col->AddChild<dui::Text>(title);
     return col;
 }
@@ -324,28 +327,38 @@ public:
 protected:
     void OnCreate() override {
         dui::Panel* root = Root();
+        // root 不设 Padding：让 Scroller 撑满整窗，滚动条才能贴窗口最右缘（无边距）。
         root->SetStyle(dui::Style()
-            .FlexDirection(dui::FlexDirection::Row)
-            .FlexWrap(true)
-            .AlignItems(dui::Align::Start)
-            .Gap(14.f).Padding(16.f)
+            .FlexDirection(dui::FlexDirection::Column)
             .FontSize(13.f).Color(0xFF1F2933)
             .Background(0xFFF3F4F6));
 
-        DemoOpacity(root);
-        DemoColor(root);
-        DemoEasing(root);
-        DemoHandle(root);
-        DemoReplace(root);
-        DemoMove(root);
-        DemoRotation(root);
-        DemoScale(root);
-        DemoSize(root);
-        DemoCombo(root);
-        DemoSpacing(root);
-        DemoCorner(root);
-        DemoOrchestra(root);
-        DemoLoop(root);
+        // 窗口级滚动：外层 Scroller 用默认 Column 方向、FlexGrow(1) 撑满窗口。
+        // 注意不能把网格直接设在 Row 方向的 Scroller 上 —— Row 的 Scroller 主轴 X 无界，
+        // FlexWrap 不会换行；网格得是普通 Panel，宽度受视口约束才会折成多行。
+        dui::Scroller* scroller = root->AddChild<dui::Scroller>(dui::Style()
+            .FlexGrow(1.f));
+        // 边距放在 grid 上（而非 root/Scroller）：列内容离窗口 16，但滚动条贴窗口右缘。
+        dui::Panel* grid = scroller->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row)
+            .FlexWrap(true)
+            .AlignItems(dui::Align::Start)
+            .Gap(14.f).Padding(16.f));
+
+        DemoOpacity(grid);
+        DemoColor(grid);
+        DemoEasing(grid);
+        DemoHandle(grid);
+        DemoReplace(grid);
+        DemoMove(grid);
+        DemoRotation(grid);
+        DemoScale(grid);
+        DemoSize(grid);
+        DemoCombo(grid);
+        DemoSpacing(grid);
+        DemoCorner(grid);
+        DemoOrchestra(grid);
+        DemoLoop(grid);
     }
 };
 

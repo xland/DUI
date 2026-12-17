@@ -39,10 +39,12 @@ element->Focus();           // 让某个元素取得焦点
 dui::SetFocus(element);     // 同上（会置/清 State::Focused 状态）
 ```
 
-焦点态样式用状态变体写：
+焦点态样式用状态变体写（定义在传给 `AddChild` / `SetStyle` 的样式里）：
 
 ```cpp
-input->When(dui::State::Focused, dui::Style().Background(0xFFDCEEFF));
+input->SetStyle(dui::Style()
+    .Background(0xFFFFFFFF)
+    .When(dui::State::Focused, dui::Style().Background(0xFFDCEEFF)));
 ```
 
 获得焦点时若没有选区，**光标会跳到文本末尾**；失去焦点时**选区被清除**（避免留下看不见的选区）。

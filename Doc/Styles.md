@@ -97,10 +97,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
 同一个界面里几十张卡片往往只差一两个属性。与其复制粘贴整段样式，不如定义一份**基样式**，再用 `Style::Derive(base)` 派生 —— 派生样式只存差异，解析时沿父链回溯。
 
-注意：**派生样式持基样式的裸指针**，基样式必须是静态存储（`static const dui::Style`），不能是函数里的临时对象。
+派生样式会把基样式 `Intern` 后以 `shared_ptr` 持有，**基样式不必是静态存储**，函数里的临时对象也安全；相同内容的基样式仍只存一份。
 
 ```cpp
-// 基样式：派生样式持它的裸指针（parent_），必须是静态存储
+// 基样式：可复用的静态常量；写成函数内临时对象也安全（Derive 会共享持有）
 static const dui::Style kCard = dui::Style()
     .Height(64.f)
     .Padding(10.f)
@@ -203,7 +203,7 @@ box->AddChild<dui::Text>(L"子 Text 显式覆盖字号与颜色",
 
 ### 4.1 `When(State::Hover, …)` 与 `Cursor`
 
-`When` 给元素挂一个**状态变体**：状态成立时（如指针悬停）该变体的属性立即生效，且**优先级高于本地 `Set` 与元素 Style**。变体随元素走，可以由运行时数据构造。
+`When` 定义一个**状态变体**：状态成立时（如指针悬停）该变体的属性立即生效，且**优先级高于本地 `Set` 与元素 Style**。变体定义在样式方案里（`Style::When`），随方案共享；把变体直接写进传给 `AddChild` 的 `Style` 即可。状态位仍在元素上，只决定当前取哪个变体。详见 [Arch/18-StyleSharing.md](./Arch/18-StyleSharing.md)。
 
 ```cpp
 dui::Panel* hover = root->AddChild<dui::Panel>(dui::Style()
@@ -213,12 +213,11 @@ dui::Panel* hover = root->AddChild<dui::Panel>(dui::Style()
     .Color(0xFFFFFFFF)
     .Cursor(dui::Cursor::Hand)                 // 指针形态（继承给子元素）
     .JustifyContent(dui::Justify::Center)
-    .AlignItems(dui::Align::Center));
-
-// 状态变体：悬停时生效（优先级高于本地 Set）
-hover->When(dui::State::Hover, dui::Style()
-    .Background(0xFFED7D31)
-    .Color(0xFFFFFFFF));
+    .AlignItems(dui::Align::Center)
+    // 状态变体：悬停时生效（优先级高于本地 Set）
+    .When(dui::State::Hover, dui::Style()
+        .Background(0xFFED7D31)
+        .Color(0xFFFFFFFF)));
 
 hover->AddChild<dui::Text>(L"悬停我：变体换橙底，指针为手型");
 ```
@@ -244,12 +243,11 @@ dui::Panel* cascade = root->AddChild<dui::Panel>(dui::Style()
     .CornerRadius(4.f)
     .Color(0xFF222222)
     .JustifyContent(dui::Justify::Center)
-    .AlignItems(dui::Align::Center));
-
-// 层 2：状态变体（低于动画层，高于本地 Set）
-cascade->When(dui::State::Hover, dui::Style()
-    .Background(0xFFED7D31)
-    .Color(0xFFFFFFFF));
+    .AlignItems(dui::Align::Center)
+    // 层 2：状态变体（低于动画层，高于本地 Set）
+    .When(dui::State::Hover, dui::Style()
+        .Background(0xFFED7D31)
+        .Color(0xFFFFFFFF)));
 
 // 层 3：本地 Set（盖过元素 Style，但盖不过状态变体）
 cascade->Set(dui::Prop::BackgroundColor, 0xFF4472C4);
@@ -598,7 +596,7 @@ dui::Style().Background(dui::LinearGradient(45.f, {
 | 用法                          | 作用                          | 优先级         |
 | ----------------------------- | ----------------------------- | -------------- |
 | `element->Set(prop, value)`   | 改单个属性                    | 高于元素 Style |
-| `element->SetStyle(style)`    | 整份替换（内部拷贝持有）      | 高于元素 Style |
-| `element->When(state, style)` | 状态变体（如 `State::Hover`） | 高于本地 `Set`，低于动画值 |
+| `element->SetStyle(style)`    | 整份替换（相同内容共享，见 18-StyleSharing） | 高于元素 Style |
+| `Style().When(state, style)`  | 在样式方案里定义变体（随方案共享） | 高于本地 `Set`，低于动画值 |
 
 > 级联优先级：**动画值 > 状态变体 > 本地 `Set` > 元素 Style**；继承属性在元素自身没写时才回退到父级计算值。

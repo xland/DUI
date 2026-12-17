@@ -4,7 +4,7 @@
 
 ![Hello World](Doc/Images/helloworld.png)
 
-> 基于 Direct3D 11、DXGI、DirectWrite 技术，支持硬件加速。静息状态无CPU、GPU占用。
+> 基于 Direct3D 11、DirectWrite 技术，支持硬件加速。静息状态无CPU、GPU占用。
 
 ## 文档
 
@@ -18,7 +18,7 @@
 - [异步使用指南](Doc/Async.md) —— 协程异步：后台线程干活，切回 UI 线程刷新界面。
 - [窗口外观指南](Doc/Window.md) —— 自定义窗口边框与异形窗口：自绘标题栏、拖动缩放、圆形窗口。
 - [字体指南](Doc/Font.md) —— 系统字体、自定义字体文件、exe 内置字体、族名与字重。
-- [图标指南](Doc/Icon.md) —— 内置 `dui::Icon`（MDL2 字体 + 矢量回退）、字体图标 iconfont、码位表与选型。
+- [图标指南](Doc/Icon.md) —— 内置 `dui::Icon`、提供几十种常用图标，还可使用系统内置的字体图标。
 - [图像指南](Doc/Image.md) —— 位图/GIF/SVG 控件、尺寸与 DPI、富文本插图、剪贴板图像与 data URI。
 - [动画指南](Doc/Animation.md) —— 命令式属性动画：可动画属性、缓动、级联优先级、常见配方。
 - [自定义控件指南](Doc/CustomCtrl.md) —— 派生 `Element`、重写 `OnPaint` 自绘、`Handle*` 钩子重写点击。

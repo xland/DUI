@@ -69,15 +69,16 @@ const std::vector<GridTrack>* GridTracksOf(const Element* e, Prop p) {
 const LinearGradient* ResolveGradient(const Element* e) {
     // 层 2：状态变体（When(Hover, Background(gradient)) 等）。逐状态按优先级，
     // 首个定义了渐变者胜；变体自身仍可派生（FindGradient 沿 parent_ 回溯）。
+    const Style* scheme = e->StylePtr();
+    if (scheme == nullptr) return nullptr;
     for (State st : kStatePriority) {
         if (!e->HasState(st)) continue;
-        const Style* variant = e->StateVariant(st);
+        const Style* variant = scheme->StateVariant(st);
         if (variant == nullptr) continue;
         if (const LinearGradient* g = variant->FindGradient()) return g;
     }
     // 层 4：Style 派生链。本地覆盖（层 3）是定长 StyleValue，存不下变长渐变，跳过。
-    if (const Style* s = e->StylePtr()) return s->FindGradient();
-    return nullptr;
+    return scheme->FindGradient();
 }
 
 // ---- 层 2/3/4：元素自身链（状态变体 → 本地覆盖 → Style 派生链）------------
@@ -88,15 +89,18 @@ bool TryResolveElement(const Element* e, Prop p, StyleValue& out) {
     for (const StyleValue& v : e->animated_) {
         if (v.prop == p) { out = v; return true; }
     }
-    // 层 2：状态变体（Element::When 挂在元素上）。逐属性独立仲裁：
+    const Style* scheme = e->StylePtr();
+    // 层 2：状态变体（Style::When 定义在共享方案上）。逐属性独立仲裁：
     // 按优先级从高到低，首个设置该属性者胜；变体自身仍可派生（Find 沿其 parent_ 回溯）。
-    for (State st : kStatePriority) {
-        if (!e->HasState(st)) continue;
-        const Style* variant = e->StateVariant(st);
-        if (variant == nullptr) continue;
-        if (const StyleValue* found = variant->Find(p)) {
-            out = *found;
-            return true;
+    if (scheme != nullptr) {
+        for (State st : kStatePriority) {
+            if (!e->HasState(st)) continue;
+            const Style* variant = scheme->StateVariant(st);
+            if (variant == nullptr) continue;
+            if (const StyleValue* found = variant->Find(p)) {
+                out = *found;
+                return true;
+            }
         }
     }
     // 层 3：本地覆盖
@@ -107,8 +111,8 @@ bool TryResolveElement(const Element* e, Prop p, StyleValue& out) {
         }
     }
     // 层 4：Style 派生链（由近及远，Style::Find 已实现）
-    if (const Style* s = e->StylePtr()) {
-        if (const StyleValue* found = s->Find(p)) {
+    if (scheme != nullptr) {
+        if (const StyleValue* found = scheme->Find(p)) {
             out = *found;
             return true;
         }

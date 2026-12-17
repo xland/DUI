@@ -33,15 +33,16 @@ std::wstring AssetPathInExeDir(const wchar_t* name) {
     return path + name;
 }
 
+static const dui::Style kButtonHover = dui::Style().Background(0xFF1F6FE5);
+
 static const dui::Style kButton = dui::Style()
     .FontSize(13.f).Color(0xFFFFFFFF)
     .Background(0xFF374151)
     .Padding(dui::Thickness(6.f, 12.f))
     .CornerRadius(4.f)
     .Cursor(dui::Cursor::Hand)
-    .FlexShrink(0.f);
-
-static const dui::Style kButtonHover = dui::Style().Background(0xFF1F6FE5);
+    .FlexShrink(0.f)
+    .When(dui::State::Hover, kButtonHover);
 
 dui::Panel* MakeRow(dui::Panel* parent) {
     return parent->AddChild<dui::Panel>(dui::Style()
@@ -55,7 +56,6 @@ template <class F>
 void AddButton(dui::Panel* parent, const wchar_t* label, F fn) {
     dui::Button* b = parent->AddChild<dui::Button>(label, kButton);
     b->OnClick([fn](dui::PointerEvent&) { fn(); });
-    b->When(dui::State::Hover, kButtonHover);
 }
 
 class ImageWindow final : public dui::Window {

@@ -33,11 +33,11 @@
 Theme ──┐
         │  默认值兜底
         ▼
-Style（命名 / 不可变 / 可派生；纯静态声明集）
-        │  SetStyle 拷贝持有
+Style（命名 / 不可变 / 可派生；含状态变体）
+        │  SetStyle 内容寻址共享（Intern，见 18-StyleSharing）
         ▼
 Element ── 本地覆盖（稀疏）
-        ├─ 状态变体（State → 差异集，由 Element::When 设置）
+        ├─ 状态位（由事件/业务切换；变体定义在 Style 上）
         ├─ 继承属性：由父元素计算值下传
         └─ 非继承属性：自身链上解析
 ```
@@ -47,15 +47,15 @@ Element ── 本地覆盖（稀疏）
 | `Property` | 单个样式属性：整数 ID + 类型 + 标志位 + 名字（调试用） | 编译期常量表 |
 | `StyleValue` | 属性值，定长 8 字节 tagged union | 值类型 |
 | `Decl` | 稀疏声明：`SmallVec<{PropId, StyleValue}, N>` | 值类型 |
-| `Style` | **不可变、可派生**的 `Decl`，**纯静态**：不响应状态位；**名字可选**（仅注册表条目与调试标识） | 匿名不进注册表；具名才注册在 `StyleRegistry` |
+| `Style` | **不可变、可派生**的声明集：含静态声明 + 状态变体（`(State → 差异集)`，由 `Style::When` 定义）；**名字可选**（调试标识）。内容相同的 Style 经 `Intern` 只存一份 | 共享方案：最后一个引用者释放即销毁（18-StyleSharing） |
 | `Theme` | 每个属性的默认值 + 各控件的默认 `Style` + 资源（字体、图标） | 应用级，可整体替换 |
 | 本地覆盖 | 挂在单个元素上的 `Decl`，优先级高于 `Style` | 随元素 |
-| 状态变体 | 挂在单个元素上的 `(State → Decl)` 表，由 `Element::When` 设置；**不进 Style** | 随元素 |
+| 状态变体 | 定义在 **Style** 上的 `(State → 差异集)`，随方案共享；元素只持有状态位，决定当前取哪个变体（变体只经 `Style::When` 定义） | 随 Style 方案 |
 | `StyleContext` | 遍历期携带的解析上下文（继承态 + 当前元素链） | 栈上，遍历结束即弃 |
 
 **复用的三个层次**（对应 R2 / R3）：
 
-1. **写法复用** —— 多个元素 `SetStyle` 同一份 `Style` 声明（运行时各自拷贝持有，见 §6.1）；交互态差异由各元素用 `When` 单独附加，不写进共享声明。
+1. **写法复用** —— 多个元素 `SetStyle` 同一份 `Style`：`Intern` 内容寻址，相同内容只存一份、多元素共享（18-StyleSharing）；交互态差异写进 Style 的 `When` 变体，随方案一起共享。
 2. **派生** —— `Style B` 派生自 `A` 只存差异，改 `A` 时 `B` 的差异仍生效。
 3. **继承** —— 部分属性沿元素树向下传递，父设一次，整棵子树生效。
 
@@ -158,7 +158,7 @@ DUI_PROPERTY(FontSize,        Length,  Inherit | Layout | Text)
 | 层 | 来源 | 说明 |
 | --- | --- | --- |
 | 1 | 动画值 | 命令式 `Element::Animate()` 写入 `Element::animated_`（稀疏数组）；遍历内 `StyleContext` 与遍历外 `Style::Resolve` **均经 `TryResolveElement`** 查此层（[05-Animation.md](./05-Animation.md) §3） |
-| 2 | 状态变体 | `Element::When` 挂在该元素上的 `(State → Decl)` 表（全集见 §6.2）；多状态同时成立时按 `disabled > pressed > selected > focused > hover` 合并 |
+| 2 | 状态变体 | 元素当前状态位命中时，取 `Style::When` 定义在该方案上的变体（全集见 §6.2）；变体随 Style 共享；多状态同时成立时按 `disabled > pressed > selected > focused > hover` 合并 |
 | 3 | 元素本地覆盖 | `element->Set(Prop::X, v)` |
 | 4 | 元素引用的 `Style` | 沿派生链由近及远上溯 |
 | 5 | 父元素计算值 | **仅 `Inherit` 属性** |
@@ -188,12 +188,16 @@ static const Style kButtonBase = Style("button")
     .Padding({ 8.f, 16.f })
     .CornerRadius(4.f);
 
-// 使用：SetStyle 拷贝持有（Style 轻量），链式临时也可直传
+// 使用：SetStyle 内容寻址共享，相同内容多元素只存一份（18-StyleSharing）；链式临时也可直传
 auto* a = panel->AddChild<Text>(L"标题", Style::Derive(kTitleAccent));
-a->Set(Prop::Color, 0xFFC00000);           // 单元素覆盖，优先级更高
+a->Set(Prop::Color, 0xFFC00000);           // 单元素覆盖（本地覆盖层），优先级更高
 
 auto* b = panel->AddChild<Text>(L"副标题", kTitle);
 ```
+
+复用的三个层次对应 R2 / R3：**共享**（`Intern` 内容寻址，一份 Style 多元素引用不产生多份数据）、**派生**（`Derive` 只存差异）、**继承**（属性沿元素树下传）。其中"共享"在 18-StyleSharing 落地后才真正满足 R2 的字面要求。
+
+`Style::Derive(base)` 把 `base` 经 `Intern` 后以 `shared_ptr<const Style>` 持有：基样式可以是函数里的临时对象，不必再声明成静态常量；相同内容的基命中同一实例，派生样式仍按内容合并。
 
 `Set` 是运行时覆盖入口（级联第 3 层），支持的值形态：
 
@@ -219,25 +223,25 @@ static const Style kQuote = Style()
 - `Italic` 是**继承属性**（同 CSS `font-style` 的 normal/italic 子集）：父元素设一次，整棵子树生效。
 - `TextDecoration` **不继承**（同 CSS `text-decoration`）：装饰线只作用于设了它的那个元素。
 
-### 6.2 状态变体（挂在元素上）
+### 6.2 状态变体（定义在 Style 上）
 
-`When` 是 **`Element`** 的方法，`Style` 上没有。静态外观写进 `Style`，交互态差异逐元素附加：
+`When` 是 **`Style`** 的方法：变体是样式方案的一部分，随方案一起被 `Intern` 共享。运行时状态位仍在元素上，只决定"当前取哪个变体"：
 
 ```cpp
 static const Style kButton = Style("button")
     .Background(0xFF2D7FF9).Color(0xFFFFFFFF)
-    .CornerRadius(4.f).Padding({8.f, 16.f});
+    .CornerRadius(4.f).Padding({8.f, 16.f})
+    .When(State::Hover,    Style().Background(0xFF1A6FE0))
+    .When(State::Pressed,  Style().Background(0xFF1560C0))
+    .When(State::Disabled, Style().Background(0xFFCCCCCC).Color(0x80FFFFFF));
 
-auto* btn = panel->AddChild<Button>(kButton);
-btn->When(State::Hover,    Style().Background(0xFF1A6FE0))
-   .When(State::Pressed,  Style().Background(0xFF1560C0))
-   .When(State::Disabled, Style().Background(0xFFCCCCCC).Color(0x80FFFFFF));
+panel->AddChild<Button>(kButton);   // 多个按钮共享同一方案（含全部变体）
 ```
 
-- `AddChild` 返回 `T*`，故用 `->When(...)`；`When` 返回 `Element&`，可连续附加多个状态。
-- 第二参数是 **`Style`**：一份"该状态成立时要叠加的差异集"，按值拷进元素的状态表，不注册、不被其它元素引用；变体自身仍可用 `Style::Derive` 派生（解析走 `Find`）。
+- 第二参数是 **`Style`**：一份"该状态成立时要叠加的差异集"，按值存进方案的变体表；变体自身仍可用 `Style::Derive` 派生（解析走 `Find`）。
 - 同一状态只保留一份，后设覆盖先设；状态位成立时**立即生效、不带过渡**，需要补间时显式调用 `Element::Animate()`（[05-Animation.md](./05-Animation.md)）。
-- **为什么归元素**：状态位本来就在 `Element` 上（由框架或业务切换）；变体随元素后可用运行时数据构造（如按数据算出的 hover 底色），不必为它重建整份静态外观，也不会把元素级差异塞进共享声明。代价是具名 `Style` 不再自带交互态、`Style::Derive` 链上也不再有变体语义 —— 需要统一交互态时把差异集做成常量逐个 `When` 绑定（见 `Samples/TextInput`）。
+- **为什么归 Style**：变体属于外观定义，和静态声明一起共享 —— 几百个同类按钮的 hover 变体只存一份（18-StyleSharing）。状态位仍在元素上（由框架或业务切换），切换时按变体的属性标志标脏。
+- 变体**只能**在样式方案上定义（`Style::When`）；元素级 `Element::When` 入口已删除。每元素变体确实不同时（如按数据算出的 hover 色），用 `Style::Derive(base).When(...)` 现造一份样式再传给元素。
 - 状态切换只标脏、帧末统一解析重绘，不需要为每个状态新建元素或重设属性（输入与事件机制见 [06-Events.md](./06-Events.md)）。
 
 #### 状态全集（已定）
@@ -312,8 +316,8 @@ Color c = Style::Resolve(element, Prop::Color);   // 非继承属性 O(1–3)
 | `Set(Prop::X, v)` 且 `X` 带 `Layout` | 自身 `LayoutDirty` + 子树 | 尺寸/内边距变化影响后代排列 |
 | 同上，且 `X` 带 `Inherit` | 整棵子树 | 继承值下传 |
 | 同上，仅带 `Paint` | 自身矩形加入脏区 | 不触发布局 |
-| `SetStyle(s)` | 按两Style差异集的属性标志取并集 | 简单实现可先按 `Layout|Paint` 最坏情况处理 |
-| 状态切换 | 按该状态变体（元素持有）中各属性的标志 | 状态变体通常只有 `Paint` 属性 |
+| `SetStyle(s)` | 全量 `Layout|Paint`（共享方案替换，最坏情况处理） | 构建期调用 |
+| 状态切换 | 按当前 Style 方案中该状态变体各属性的标志（`Style::VariantFlags`） | 状态变体通常只有 `Paint` 属性 |
 | 动画每帧 | 按被动画属性的标志 | Paint 标量 / transform 标签为 `Paint`（只重绘）；`Width` / `Height` / `Left` / `Top` 标签为 `Layout`（每帧重排，见 [05-Animation.md](./05-Animation.md) §3） |
 | 换主题 | 整树全量标脏 | 低频大动作，走"全失效"路径 |
 

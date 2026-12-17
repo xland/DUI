@@ -152,8 +152,11 @@ btnC->OnClick(&OnButtonC);
 > DUI 没有**带皮肤的**按钮控件：`dui::Button` 只是 `dui::Text` 的别名（可点击文本），按钮的内边距与背景要自己用样式写 —— 常见做法是 `Panel` + `OnClick`。需要外观变化时用状态变体：
 >
 > ```cpp
-> btn->When(dui::State::Hover,   dui::Style().Background(0xFFEAF3FF));
-> btn->When(dui::State::Pressed, dui::Style().Background(0xFFD8E8FF));
+> dui::Style buttonStyle = dui::Style()
+>     .Background(0xFFFFFFFF).CornerRadius(4.f)
+>     .When(dui::State::Hover,   dui::Style().Background(0xFFEAF3FF))
+>     .When(dui::State::Pressed, dui::Style().Background(0xFFD8E8FF));
+> btn->SetStyle(buttonStyle);
 > ```
 >
 > 按钮里的文字**不会自动垂直居中**：`Panel` 默认 `Column` + 顶部对齐，文字贴在内容盒顶部。要居中得显式写 `JustifyContent(dui::Justify::Center)`，并保证内容盒比文字行高够高：
@@ -198,8 +201,10 @@ target->OnPointerMove ([](dui::PointerEvent& ev) { /* ev.pos 是命中元素所�
 target->OnPointerDown ([](dui::PointerEvent& ev) { /* ev.button */ });
 target->OnPointerUp   ([](dui::PointerEvent&) { /*  */ });
 
-target->When(dui::State::Hover,   dui::Style().Background(0xFFE8F2FF));
-target->When(dui::State::Pressed, dui::Style().Background(0xFFC7DEFF));
+target->SetStyle(dui::Style()
+    .Background(0xFFFFFFFF)
+    .When(dui::State::Hover,   dui::Style().Background(0xFFE8F2FF))
+    .When(dui::State::Pressed, dui::Style().Background(0xFFC7DEFF)));
 ```
 
 > 提示：`State::Hover` / `State::Pressed` 沿祖先链生效，所以"列表项 hover 时父容器也变样"是默认行为。

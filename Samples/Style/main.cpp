@@ -30,8 +30,8 @@
 
 namespace {
 
-// 可复用的静态样式：派生样式持它的裸指针（parent_），故必须是静态存储
-// （03-Style §2）。样式里也可以写布局属性（FlexGrow 等），与视觉属性同层。
+// 可复用的静态样式（Derive 会 Intern 后共享持有基样式，基样式写成本地临时也安全）。
+// 样式里也可以写布局属性（FlexGrow 等），与视觉属性同层。
 static const dui::Style kCard = dui::Style()
     .Height(52.f)
     .FlexGrow(1.f)
@@ -120,10 +120,10 @@ protected:
             .Color(0xFFFFFFFF)
             .Cursor(dui::Cursor::Hand)
             .JustifyContent(dui::Justify::Center)
-            .AlignItems(dui::Align::Center));
-        hover->When(dui::State::Hover, dui::Style()
-            .Background(0xFFED7D31)
-            .Color(0xFFFFFFFF));
+            .AlignItems(dui::Align::Center)
+            .When(dui::State::Hover, dui::Style()
+                .Background(0xFFED7D31)
+                .Color(0xFFFFFFFF)));
         hover->AddChild<dui::Text>(L"悬停我：变体换橙底，指针为手型");
 
         // ---- 级联优先级：层 2 状态变体 > 层 3 本地覆盖 > 层 4 Style ----------
@@ -134,10 +134,10 @@ protected:
             .CornerRadius(4.f)
             .Color(0xFF222222)
             .JustifyContent(dui::Justify::Center)
-            .AlignItems(dui::Align::Center));
-        cascade->When(dui::State::Hover, dui::Style()
-            .Background(0xFFED7D31)
-            .Color(0xFFFFFFFF));
+            .AlignItems(dui::Align::Center)
+            .When(dui::State::Hover, dui::Style()
+                .Background(0xFFED7D31)
+                .Color(0xFFFFFFFF)));
         cascade->Set(dui::Prop::BackgroundColor, 0xFF4472C4);
         cascade->AddChild<dui::Text>(L"静止：Set 覆盖的蓝底 ／ 悬停：When 变体的橙底");
 

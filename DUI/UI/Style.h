@@ -6,14 +6,17 @@
 //  已定案并在此落形的关键契约：
 //    · 静态外观（含布局属性）全部在 Style 里；Set(Prop) 只承载运行时动态值
 //    · 用一次的样式内联（dui::Style() 链式临时），需要复用的才起名
-//    · 状态变体归 Element::When（03-Style §6.2）：Style 是纯静态声明集，
-//      不响应运行时状态位
+//    · 状态变体归 Style::When：变体是样式方案的一部分，随方案一起被共享；
+//      运行时状态位仍在 Element 上，只决定「当前取哪个变体」
+//    · 相同内容的 Style 经 InternStyle 内容寻址（hash-cons）后只存一份
 // ============================================================================
 
 #pragma once
 
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "Core/Core.h"
@@ -235,7 +238,7 @@ inline CornerRadii ValueAsCornerRadii(const StyleValue& v) noexcept {
 // ---------------------------------------------------------------------------
 // Style：一份样式声明集，既是构建产物也是构建器——链式方法返回 *this，
 // `dui::Style().Gap(20.f)` 的临时可直接传给 SetStyle / AddChild（按值拷贝持有）。
-// 也可起名 / 派生后作为静态常量共享（03-Style §2）。
+// 也可起名 / 派生（Derive 会保活基样式，可被多元素共享，见 03-Style §2）。
 // ---------------------------------------------------------------------------
 class Element;
 
@@ -245,18 +248,28 @@ public:
     explicit Style(const char* name) noexcept { name_ = name; }   // 具名：注册表键 / 调试标识
 
     // 派生：只存与基样式的差异（解析沿 parent_ 链回溯）。不用构造函数表达——
-    // Style(const Style&) 必须留给拷贝构造
-    static Style Derive(const Style& base) noexcept {
-        Style s;
-        s.parent_ = &base;
-        return s;
-    }
+    // Style(const Style&) 必须留给拷贝构造。
+    // 基样式经全局表 Intern 后以 shared_ptr 共享持有：不要求静态期存活，
+    // 相同内容的基命中同一实例，派生样式随之继续 hash-cons 合并。
+    static Style Derive(const Style& base);
 
     // 沿派生链由近及远查找（03-Style §5 第 4 层）；找不到返回 nullptr
     const StyleValue* Find(Prop p) const;
 
-    const Style* Parent() const noexcept { return parent_; }
+    // 状态变体：给样式方案定义「某状态下覆盖哪些声明」。变体本身也支持派生，
+    // 解析沿其 parent_ 链回溯。同名状态后设覆盖先设。Style 保持值语义。
+    Style& When(State s, const Style& variant);
+    const Style* StateVariant(State s) const noexcept;
+    // 某状态变体涉及的 Prop 失效标志并集（含变体派生链），供 SetState 标脏
+    uint32_t VariantFlags(State s) const noexcept;
+
+    const Style* Parent() const noexcept { return parent_.get(); }
     const char*  Name()   const noexcept { return name_; }
+
+    // 内容寻址（hash-cons）：相同内容的 Style 共享同一份不可变实例。
+    // 哈希/相等覆盖 decls、变体、网格轨道、渐变、派生链与字体族指针。
+    size_t ContentHash() const noexcept;
+    bool ContentEquals(const Style& o) const noexcept;
 
     // 遍历外读生效值（15-Properties §5.2；含级联第 1 层动画值）
     static Color Resolve(const Element* element, Prop p);
@@ -386,7 +399,8 @@ public:
     Style& ThumbBorderWidth(float dip);
 
 private:
-    friend class Element;     // StateVariantFlags 需读状态变体声明集计算失效标志
+    friend class Element;
+    friend class StyleInterner;   // hash-cons 需要读全字段做相等比较
 
     StyleValue& Ensure(Prop p);
     Style& SetU(Prop p, uint32_t u);
@@ -397,9 +411,26 @@ private:
     std::vector<GridTrack>                gridRows_;
     LinearGradient                        gradient_;   // 线性渐变背景（变长声明，随 Style 值拷贝）
     bool                                  hasGradient_ = false;
-    const Style* parent_ = nullptr;       // 派生基（生命周期由使用者保证为静态常量）
+    std::vector<std::pair<State, Style>>  variants_;   // 状态变体（差异集），随 Style 值拷贝
+    std::shared_ptr<const Style> parent_;  // 派生基，经 Intern 共享持有（自动保活）
     const char*  name_ = nullptr;         // 注册表键 / 调试标识；匿名样式为 nullptr
 };
+
+// 内容寻址共享表：相同内容的 Style 只存一份，返回 shared_ptr 自动管理生命周期。
+// 归属 Window（UI 单线程，无锁）；表内持 weak_ptr，最后一个使用者释放后自动回收。
+class StyleInterner {
+public:
+    // 命中已有实例则复用；否则冻结一份副本入表。哈希冲突按内容相等确认。
+    std::shared_ptr<const Style> Intern(const Style& s);
+
+private:
+    struct Entry { size_t hash; std::weak_ptr<const Style> style; };
+    std::vector<Entry> entries_;   // UI 单线程线性表：样式种类是编译期常量级，线性查找足够
+};
+
+// 全局共享表（函数内静态，UI 单线程无锁）。样式是内容寻址资源，跨窗口共享更省。
+// 表内只持 weak_ptr：最后一个使用者释放后实例自动销毁，下次 Intern 会重建。
+StyleInterner& SharedStyleInterner() noexcept;
 
 // ---------------------------------------------------------------------------
 // 级联解析与失效（实现在 UI/StyleResolve.cpp；03-Style §5 / 15-Properties §5）

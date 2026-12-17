@@ -146,10 +146,11 @@ void DemoKeyboard(dui::Panel* root) {
     dui::Panel* col = Demo(root, L"7 KeyDown：焦点 → 根");
     dui::Text* log = col->AddChild<dui::Text>(L"", dui::Style().Height(88.f));
     auto say = [log](const wchar_t* s) { log->SetText(log->Text_() + s + L"\n"); };
-    dui::Panel* focus = Box(col, 190.f, 56.f, 0xFFDBEAFE);
+    // 聚焦态换色写进 Style 方案：既让可点区域看得见，也让"当前有没有焦点"一目了然
+    dui::Panel* focus = col->AddChild<dui::Panel>(dui::Style()
+        .Width(190.f).Height(56.f).Background(0xFFDBEAFE).CornerRadius(4.f).Padding(10.f)
+        .When(dui::State::Focused, dui::Style().Background(0xFF93C5FD)));
     focus->SetFocusable(true);
-    // 聚焦态换色：既让可点区域看得见，也让"当前有没有焦点"一目了然
-    focus->When(dui::State::Focused, dui::Style().Background(0xFF93C5FD));
 
     focus->OnKeyDown([say, log](dui::KeyEvent&) {
         log->SetText(L"");
@@ -162,8 +163,9 @@ void DemoKeyboard(dui::Panel* root) {
 // ---- 8 状态变体：hover 立即换色，不带过渡 ----------------------------------
 void DemoWhen(dui::Panel* root) {
     dui::Panel* col = Demo(root, L"8 When：hover 状态变体");
-    dui::Panel* box = Box(col, 190.f, 60.f, 0xFF2563EB);
-    box->When(dui::State::Hover, dui::Style().Background(0xFFF59E0B));
+    col->AddChild<dui::Panel>(dui::Style()
+        .Width(190.f).Height(60.f).Background(0xFF2563EB).CornerRadius(4.f).Padding(10.f)
+        .When(dui::State::Hover, dui::Style().Background(0xFFF59E0B)));
     col->AddChild<dui::Text>(L"移到方块上立即换色（无过渡）");
 }
 

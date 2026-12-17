@@ -50,12 +50,10 @@ DUI 有两条图标路线：
 
 ```cpp
 dui::Icon* icon = cell->AddChild<dui::Icon>(dui::Style()
-    .Color(0xFF2563EB));          // 颜色是继承属性
+    .Color(0xFF2563EB)            // 颜色是继承属性
+    .When(dui::State::Hover, dui::Style().Color(0xFFE81123)));  // 悬停换色
 icon->SetFontSize(20.f);          // 字号 = 尺寸（默认 16，不设则用默认值）
 icon->SetIcon(dui::IconName::Check);
-
-// 悬停换色
-icon->When(dui::State::Hover, dui::Style().Color(0xFFE81123));
 
 // 运行时换图样
 icon->SetIcon(checked ? dui::IconName::Check : dui::IconName::CheckChecked);

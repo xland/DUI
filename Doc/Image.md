@@ -1,6 +1,6 @@
 # DUI 图像指南（Image 开发者文档）
 
-相关：[Arch/16-Image.md](./Arch/16-Image.md)（架构与实现细节）、[Input.md](./Input.md) §5.7（富文本插图）、[Styles.md](./Styles.md)（样式属性）、[CustomCtrl.md](./CustomCtrl.md)（自绘控件）、[Font.md](./Font.md)（内置图标，不依赖位图）。
+相关：[Arch/16-Image.md](./Arch/16-Image.md)（架构与实现细节）、[Input.md](./Input.md) §5.7（富文本插图）、[Styles.md](./Styles.md)（样式属性）、[CustomCtrl.md](./CustomCtrl.md)（自绘控件）、[Icon.md](./Icon.md)（内置图标，不依赖位图）。
 
 本指南只讲"应用里怎么用图像"，实现原理见上面的架构文档。
 

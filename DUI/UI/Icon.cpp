@@ -73,6 +73,8 @@ const wchar_t* GlyphOf(IconName name) {
     case IconName::CompletedSolid:   return L"\uEC61";  // CompletedSolid
     case IconName::Heart:            return L"\uEB51";  // Heart
     case IconName::HeartFill:        return L"\uEB52";  // HeartFill
+    case IconName::Folder:           return L"\uF12B";  // Folder
+    case IconName::FolderOpen:       return L"\uE838";  // FolderOpen
     default:                     return nullptr;
     }
 }

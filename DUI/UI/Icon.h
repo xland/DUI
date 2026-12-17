@@ -33,6 +33,7 @@ enum class IconName : uint8_t {
     Globe, Error, Unlock, CircleBlock, Add2,
     Remove2, Progress, FavoriteStar, FavoriteStarFill, HalfStar,
     Article, QRCode, CompletedSolid, Heart, HeartFill,
+    Folder, FolderOpen,
 };
 
 // 底层矢量绘制（回退路径）：dipBox 为绝对 DIP 矩形，color 通常取自 Prop::Color。

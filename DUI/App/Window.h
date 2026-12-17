@@ -54,6 +54,15 @@ struct DpiChanged {
     Rect  suggestedDip;    // 系统建议的新窗口矩形（已换算 DIP，12-Windowing §4）
 };
 
+// Win11 窗口圆角偏好（对应 DWMWA_WINDOW_CORNER_PREFERENCE 的 DWMWCP_* 值）。
+// 值直接取 DWMWCP 常量的数值，应用时强转即可；Win10 无此属性，设置会被系统忽略。
+enum class WindowCorner {
+    Default    = 0,   // 系统决定（Win11 默认圆角）
+    NoRound    = 1,   // 直角，去掉 Win11 默认圆角
+    Round      = 2,   // 圆角
+    RoundSmall = 3,   // 小圆角
+};
+
 struct WindowOptions {
     const wchar_t* title = L"";
     float width = 800.f;         // DIP
@@ -98,6 +107,9 @@ struct WindowOptions {
     // 旧系统 API 返回失败，框架静默忽略，窗口其余行为不受影响。
     // 运行期可用 SetExcludeFromCapture 切换。
     bool excludeFromCapture = false;
+    // Win11 窗口圆角（12-Windowing §6.1）：默认 Round 保持既有外观；设 NoRound 去掉圆角。
+    // 仅创建期有效（DWM 属性）；Win10 上系统无此属性，静默忽略。
+    WindowCorner corner = WindowCorner::Round;
 };
 
 class Window {

@@ -187,7 +187,8 @@ protected:
 | 关注点 | 做法 |
 | --- | --- |
 | 窗口样式 | `WS_POPUP \| WS_THICKFRAME \| WS_SYSMENU \| WS_MINIMIZEBOX \| WS_MAXIMIZEBOX` + `WS_EX_APPWINDOW`。`WS_THICKFRAME` 必须保留 —— `HTLEFT` 等缩放命中码只有带它才生效；`WS_POPUP` 去掉系统标题栏 |
-| 阴影 | `DwmExtendFrameIntoClientArea(hwnd, {-1,-1,-1,-1})`（负边距 = 边框外扩 1px，DWM 在窗口外侧画投影）；Win11 另加圆角 `DWMWA_WINDOW_CORNER_PREFERENCE=33` 与去边框色 `DWMWA_BORDER_COLOR=34`（Win10 SDK 无常量，手写） |
+| 阴影 | `DwmExtendFrameIntoClientArea(hwnd, {-1,-1,-1,-1})`（负边距 = 边框外扩 1px，DWM 在窗口外侧画投影）；另去系统 1px 边框色 `DWMWA_BORDER_COLOR=34`（Win10 SDK 无常量，手写） |
+| 圆角 | `WindowOptions::corner`（`dui::WindowCorner`，默认 `Round`）→ `DWMWA_WINDOW_CORNER_PREFERENCE=33`，枚举值即 `DWMWCP_*`：`Default` / `NoRound` / `Round` / `RoundSmall`。**对所有窗口生效**（含系统边框窗口，不再只有无边框）；Win10 无此属性，静默忽略 |
 | 客户区 | `WM_NCCALCSIZE`（`wParam=TRUE`）**原样保留 `rgrc[0]` 并返回 0**：入参 `rgrc[0]` 是系统建议的新窗口矩形，出参即客户区矩形；不调 `DefWindowProc` 扣边框 → 客户区覆盖整窗（否则 `WS_THICKFRAME` 会在内容外留一圈非客户区，边框色设为"无"时那圈透出桌面）。`rgrc[1]` 是**上一次**的窗口矩形，绝不可赋给 `rgrc[0]` |
 | 尺寸语义 | 无边框时 `width/height` 就是**整窗**尺寸（不做 `AdjustWindowRect` 边框补偿 —— 补了会大出左右各 8px，业务按 DIP 布局就错位） |
 | 最大化 | `WM_GETMINMAXINFO` 把 `ptMaxPosition` / `ptMaxSize` 约束到工作区：否则系统把窗口放到比工作区还大（边框外扩），底边/右边被屏幕切掉 |

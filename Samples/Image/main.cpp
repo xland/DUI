@@ -64,7 +64,7 @@ public:
         : dui::Window(dui::WindowOptions{
               .title  = L"dui::Image 示例",
               .width  = 760.f,
-              .height = 1000.f,
+              .height = 1180.f,
           }),
           path_(std::move(path)) {}
 
@@ -80,6 +80,17 @@ protected:
 
         root->AddChild<dui::Text>(L"dui::Image —— 解码走 Windows 内置解码器（WIC）",
                                   dui::Style().FontSize(17.f).Color(0xFF1F2933));
+
+        // 本框架支持的图像类型（位图走 WIC，SVG 单独走 Direct2D，图标走 MDL2 字体字形）
+        root->AddChild<dui::Text>(
+            L"支持的图像类型：\n"
+            L"  · 静态位图 dui::Image —— PNG / JPEG / BMP / DIB / GIF / TIFF / ICO 等（WIC，取决于系统解码器）\n"
+            L"  · 动画 GIF dui::Gif —— 多帧解码 + 帧延迟播放，带 Pause / Play / Stop / 循环控制\n"
+            L"  · 矢量图标 dui::Svg —— SVG 图标级子集，按显示尺寸光栅、放大不糊（不走 WIC）\n"
+            L"  · 内置图标 dui::Icon —— MDL2 字体字形 + 矢量回退，不依赖位图文件（见 Icon 示例）\n"
+            L"  位图不支持 WebP / AVIF 等 Windows 解不了的格式。",
+            dui::Style().Width(700.f).FontSize(12.f).LineHeight(1.5f).Color(0xFF374151)
+                .Background(0xFFFFFFFF).Padding(12.f).CornerRadius(6.f));
 
         // 1) 正方形盒子：大图等比缩到 180×180，完整落在窗口内
         root->AddChild<dui::Text>(L"样式 180×180：等比缩放，不变形",

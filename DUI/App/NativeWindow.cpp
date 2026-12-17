@@ -36,17 +36,22 @@ constexpr DWORD kStyleBorderless = WS_POPUP | WS_THICKFRAME | WS_SYSMENU |
 // WS_POPUP 默认不进任务栏 → 补 WS_EX_APPWINDOW
 constexpr DWORD kExStyleBorderless = WS_EX_APPWINDOW;
 
-// 无边框窗口的 DWM 阴影 / 圆角 / 去系统边框色
+// Win11 窗口圆角偏好（对所有窗口生效，含系统边框窗口）。
+// 属性值在 Win10 SDK 无常量，手写；Win10 上系统不认此属性，返回失败直接忽略。
+void ApplyWindowCorner(HWND hwnd, WindowCorner corner) {
+    const DWORD kCornerPreference = 33;   // DWMWA_WINDOW_CORNER_PREFERENCE
+    const int value = static_cast<int>(corner);   // 枚举值即 DWMWCP_*
+    DwmSetWindowAttribute(hwnd, kCornerPreference, &value, sizeof(value));
+}
+
+// 无边框窗口的 DWM 阴影 / 去系统边框色（圆角由 ApplyWindowCorner 对所有窗口统一处理）
 void ApplyDwmFrame(HWND hwnd) {
     // 把"边框"扩展给 DWM：负边距 = 四周各扩展 1px → DWM 在窗口外侧画投影。
     // （WS_POPUP 窗口本身没有系统阴影，靠这个扩展边框拿到。）
     MARGINS margins{-1, -1, -1, -1};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-    // Win11：圆角 + 去掉系统 1px 边框色（属性值在 Win10 SDK 无常量，手写）
-    const DWORD kCornerPreference = 33;   // DWMWA_WINDOW_CORNER_PREFERENCE
-    const int kRound = 2;                 // DWMWCP_ROUND
-    DwmSetWindowAttribute(hwnd, kCornerPreference, &kRound, sizeof(kRound));
+    // Win11：去掉系统 1px 边框色（属性值在 Win10 SDK 无常量，手写）
     const DWORD kBorderColor = 34;        // DWMWA_BORDER_COLOR
     const COLORREF kColorNone = 0xFFFFFFFE;   // DWMWA_COLOR_NONE
     DwmSetWindowAttribute(hwnd, kBorderColor, &kColorNone, sizeof(kColorNone));
@@ -160,7 +165,11 @@ bool NativeWindow::Create(const WindowOptions& o,
     SetWindowPos(hwnd_, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
-    // 无边框：阴影 / 圆角由 DWM 提供（WS_POPUP 没有系统阴影）
+    // 圆角偏好对所有窗口生效：系统边框窗口原本走 Win11 默认圆角，
+    // 现在同样可由 WindowOptions::corner 控制（如 NoRound 去掉圆角）。
+    ApplyWindowCorner(hwnd_, o.corner);
+
+    // 无边框：阴影由 DWM 提供（WS_POPUP 没有系统阴影）
     if (borderless_) ApplyDwmFrame(hwnd_);
 
     // 依赖 HWND 的两项：在固定尺寸 / DWM 之后应用，显示之前生效。

@@ -36,7 +36,9 @@ void Scroller::SetScrollOffset(Vec2 v) {
         std::clamp(v.y, 0.f, MaxScrollY()),
     };
     if (clamped.x == offset_.x && clamped.y == offset_.y) return;
+    const Vec2 old = offset_;
     offset_ = clamped;
+    if (onScrollChanged_) onScrollChanged_(this, old, offset_);
     InvalidatePaint();   // 滚动只重绘不重排（04-Layout §6.1）
 }
 

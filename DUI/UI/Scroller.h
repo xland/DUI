@@ -10,6 +10,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <utility>
 
 #include "Core/Core.h"
 #include "UI/UI.h"
@@ -29,6 +31,11 @@ public:
     Vec2 ScrollOffset() const noexcept { return offset_; }
     void SetScrollOffset(Vec2 v);
     void ScrollBy(float dx, float dy);
+
+    // 偏移真正变化后同步通知（值被 clamp 到原值时不触发）；同一实例重复绑定覆盖前者。
+    using ScrollChangedHandler =
+        std::function<void(Scroller* sender, Vec2 oldOffset, Vec2 newOffset)>;
+    void OnScrollChanged(ScrollChangedHandler fn) { onScrollChanged_ = std::move(fn); }
 
     // ---- 视口与内容 ----
     Rect Viewport() const;                 // 内容盒（绝对 DIP）
@@ -80,6 +87,7 @@ private:
     void RefreshThumbHover();
 
     Vec2 offset_{};
+    ScrollChangedHandler onScrollChanged_;
     mutable Vec2 contentSize_{};   // 内容实际范围（布局后写入）
     mutable Vec2 natSize_{};       // 内容自然尺寸（测量期写入）
     mutable Thickness pad_{};

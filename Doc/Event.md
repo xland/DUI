@@ -561,6 +561,6 @@ dui::Emit(L"job-done", result);
 10. **无防抖 / 节流**：`OnPointerMove` 之类高频事件需自行限流。
 11. **内建事件对象不可扩展**：五个扁平结构体（`PointerEvent` / `WheelEvent` / `KeyEvent` / `DropFilesEvent` / `DragOverFilesEvent`），没有基类、没有 `timestamp`、没有 `buttons` / `modifiers` 掩码；要自定义负载用 `CustomEvent`（§9.1）。
 12. **`Enter` / `Leave` 的 `pos` 是新命中元素的坐标**（`leave` 也用新坐标）。
-13. **`Scroller` 没有自己的事件 API**（滚动进度、滚动结束都无通知）；`RichEditor` 也没有内容变更事件。
+13. **`Scroller` 提供偏移变化回调 `OnScrollChanged`**：`std::function<void(Scroller* sender, Vec2 oldOffset, Vec2 newOffset)>`，仅在 `SetScrollOffset` 实际改变并 clamp 后触发（滚轮、滚动条拖拽都走同一入口），重复绑定覆盖前者；没有“滚动结束”事件。`RichEditor` 也没有内容变更事件。
 14. **指针形态（`cursor`）不是事件**：由命中链就近者胜决定，不走事件系统。
 15. **全局事件是异步广播**：`Emit` 在下轮 UI 消息循环执行，不提供同步返回 / 结果回收；需要点对点同步调用请用直接通信（§9.2 起）。负载类型须与监听 `T` 一致，不一致静默跳过。

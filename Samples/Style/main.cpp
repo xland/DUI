@@ -7,8 +7,8 @@
 //  视觉属性集（Background / Color / CornerRadius / Opacity / 字号字重 /
 //  LineHeight / Padding / Cursor）、线性渐变背景（LinearGradient：CSS 角度 /
 //  多色标 / 硬边 / Pad·Reflect·Repeat）、四角独立圆角（CornerRadii）、
-//  边框（BorderWidth / BorderColor，实线内描边）、分边边框与虚线（BorderWidth(Thickness)
-//  / BorderStyle）、BoxSizing: BorderBox（边框占盒内空间）、Margin（外边距盒，不塌陷）、
+//  边框（BorderWidth / BorderColor，占盒内空间）、分边边框与虚线（BorderWidth(Thickness)
+//  / BorderStyle）、Margin（外边距盒，不塌陷）、
 //  TextAlign（内容盒内对齐 + 继承）、运行时 Set 覆盖（Thickness / 字体族指针）、
 //  Shadow（box-shadow 子集：圆角矩形投影，Shape 批 SDF 衰减带，无纹理/离屏）、
 //  Italic（斜体，继承属性）、TextDecoration（下划线 / 删除线，位标志，不继承）、
@@ -285,7 +285,7 @@ protected:
         }
 
         // ---- 四角独立圆角 + 边框 ----------------------------------------------
-        NewCaption(root, L"CornerRadii(左上,右上,右下,左下)：四角独立圆角；BorderWidth / BorderColor：实线内描边");
+        NewCaption(root, L"CornerRadii(左上,右上,右下,左下)：四角独立圆角；BorderWidth / BorderColor：边框占盒内空间");
         dui::Panel* cornerRow = root->AddChild<dui::Panel>(dui::Style()
             .FlexDirection(dui::FlexDirection::Row)
             .Gap(12.f));
@@ -301,7 +301,7 @@ protected:
             .CornerRadius(10.f)
             .BorderWidth(2.f).BorderColor(0xFFED7D31)
             .Padding(10.f));
-        cornerB->AddChild<dui::Text>(L"边框 2 DIP 内描边\n（不占布局盒）");
+        cornerB->AddChild<dui::Text>(L"边框 2 DIP\n（占盒内空间）");
         dui::Panel* cornerC = cornerRow->AddChild<dui::Panel>(dui::Style()
             .Width(180.f).Height(72.f)
             .Background(0xFFFFFFFF).Color(0xFF222222)
@@ -310,8 +310,8 @@ protected:
             .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center));
         cornerC->AddChild<dui::Text>(L"边框 3 + 右上/左下 24");
 
-        // ---- 分边边框 / 虚线 / box-sizing --------------------------------------
-        NewCaption(root, L"BorderWidth(Thickness)：分边宽度（左/上/右/下）；BorderStyle：Dashed / Dotted；BoxSizing: BorderBox 让边框占盒内空间");
+        // ---- 分边边框 / 虚线 / 边框占盒内空间 ------------------------------------
+        NewCaption(root, L"BorderWidth(Thickness)：分边宽度（左/上/右/下）；BorderStyle：Dashed / Dotted；边框恒占盒内空间");
         dui::Panel* borderRow = root->AddChild<dui::Panel>(dui::Style()
             .FlexDirection(dui::FlexDirection::Row)
             .Gap(12.f));
@@ -338,15 +338,14 @@ protected:
             .BorderStyle(dui::BorderStyle::Dotted)
             .Padding(10.f));
         dottedBox->AddChild<dui::Text>(L"点线");
-        // border-box：边框占盒内空间 → 内容区 = 盒 − 边框 − 内边距
+        // 边框占盒内空间 → 内容区 = 盒 − 边框 − 内边距
         // （不写死高度：文本按内容区宽折行，行数变多时由内容撑开）
-        dui::Panel* boxSizingBox = borderRow->AddChild<dui::Panel>(dui::Style()
+        dui::Panel* borderBox = borderRow->AddChild<dui::Panel>(dui::Style()
             .Width(150.f)
             .Background(0xFFFFFFFF).Color(0xFF222222)
             .BorderWidth(4.f).BorderColor(0xFF4472C4)
-            .BoxSizing(dui::BoxSizing::BorderBox)
             .Padding(10.f));
-        boxSizingBox->AddChild<dui::Text>(L"border-box：边框占盒内空间");
+        borderBox->AddChild<dui::Text>(L"边框占盒内空间");
 
         // ---- 词距 / 文本省略号 -----------------------------------------------
         NewCaption(root, L"WordSpacing：词距（继承属性，只加宽词间空格）；TextOverflow: Ellipsis：单行超出显示省略号");

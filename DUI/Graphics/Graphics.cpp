@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -25,6 +26,13 @@ namespace {
 
 // 索引缓冲按此容量一次性分配；超出（>16k quads）在 M5 图集分批时重新设计
 constexpr uint32_t kMaxQuads = 16384;
+
+// b1：每个绘制单元一份圆角裁剪参数（48B，HLSL float4 ×3）
+struct UnitClipCb {
+    float rect[4];      // centerX, centerY, halfW, halfH
+    float radii[4];     // tl, tr, br, bl
+    float enabled[4];   // x = 0/1
+};
 
 // 四角圆角半径夹紧（CSS border-radius 溢出规则的简化版）：
 //  ① 每角不超过 min(w,h)/2 —— 超过则圆弧中心跑到盒外，SDF 不再是真实距离
@@ -43,6 +51,36 @@ void ClampRadii(float r[4], float w, float h) {
     if (left > h && left > 0.f) f = std::min(f, h / left);
     if (right > h && right > 0.f) f = std::min(f, h / right);
     if (f < 1.f) for (int i = 0; i < 4; ++i) r[i] *= f;
+}
+
+// per-unit 圆角裁剪：scissor 只能矩形，这里在像素着色器按父级 padding box
+// 的 SDF 再乘一次覆盖率。b1 由 Device::Render 逐单元更新；enabled=0 时零成本。
+// MSVC 不接受"宏展开的 raw string literal + raw string literal"相邻拼接，
+// 故改为运行时 std::string 拼接；这只在设备初始化时执行一次。
+constexpr char kClipCommon[] = R"(
+cbuffer UnitClip : register(b1) {
+    float4 g_clipRect;      // xy = center, zw = half ext（物理像素）
+    float4 g_clipRadii;     // 左上 / 右上 / 右下 / 左下（物理像素）
+    float4 g_clipEnabled;   // x = 0/1
+};
+float UnitClipCoverage(float2 pos) {
+    if (g_clipEnabled.x < 0.5) return 1.0;
+    float2 p = pos - g_clipRect.xy;
+    float4 r = g_clipRadii;
+    r.xy = (p.x > 0.0) ? r.yz : r.xw;
+    r.x  = (p.y > 0.0) ? r.y : r.x;
+    float2 q = abs(p) - g_clipRect.zw + r.x;
+    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r.x;
+    return 1.0 - smoothstep(-0.5, 0.5, d);
+}
+)";
+
+std::string WithUnitClip(const char* body) {
+    std::string src;
+    src.reserve(sizeof(kClipCommon) + std::strlen(body));
+    src.append(kClipCommon);
+    src.append(body);
+    return src;
 }
 
 constexpr char kVS[] = R"(
@@ -76,7 +114,7 @@ VSOut VSMain(VSIn i) {
 )";
 
 // 圆角矩形 SDF + 1 像素过渡带抗锯齿（10-Rendering §6.2 / §9-3）
-constexpr char kPS[] = R"(
+const std::string kPS = WithUnitClip(R"(
 struct PSIn {
     float4 svpos  : SV_Position;
     float2 local  : TEXCOORD0;
@@ -98,12 +136,12 @@ float4 PSMain(PSIn i) : SV_Target {
     // 过渡带固定 1 像素：d 是像素空间的真实距离（梯度模长=1）。
     // 不能用 fwidth —— 它等于 |ddx|+|ddy|，斜向梯度会算出 1.41 倍宽度，
     // 导致同一形状的不同方向粗细不一（斜边粗、直边细）。
-    float  cov = 1.0 - smoothstep(-0.5, 0.5, d);
+    float  cov = (1.0 - smoothstep(-0.5, 0.5, d)) * UnitClipCoverage(i.svpos.xy);
     float4 c = i.color;
     c.rgb *= c.a;                       // straight → 预乘（ADR-013）
     return float4(c.rgb * cov, c.a * cov);
 }
-)";
+)" );
 
 // 字形批（图集采样）：R8 覆盖率 × 文字色；straight → 预乘（ADR-013）
 constexpr char kVSG[] = R"(
@@ -130,7 +168,7 @@ VSOutG VSMain(VSInG i) {
 }
 )";
 
-constexpr char kPSG[] = R"(
+const std::string kPSG = WithUnitClip(R"(
 Texture2D g_atlas : register(t0);
 SamplerState g_sampler : register(s0);
 struct PSInG {
@@ -144,16 +182,18 @@ struct PSOutG {
 };
 PSOutG PSMain(PSInG i) {
     const float4 t = g_atlas.Sample(g_sampler, i.uv);   // R/G/B = 左/中/右子像素覆盖率，A = 最大值
+    const float clipCov = UnitClipCoverage(i.svpos.xy);
     PSOutG o;
-    o.color = float4(i.color.rgb * i.color.a * t.rgb, i.color.a * t.a);
-    o.cov   = float4(t.rgb, t.a);
+    o.color = float4(i.color.rgb * i.color.a * t.rgb * clipCov,
+                     i.color.a * t.a * clipCov);
+    o.cov   = float4(t.rgb * clipCov, t.a * clipCov);
     return o;
 }
-)";
+)" );
 
 // 图像批（彩色纹理采样）：BGRA8 纹理 × 颜色；输出预乘（ADR-013）。
 // 顶点格式与字形批相同（pos + uv + color）→ 复用 vsG_ / layoutG_，只换 PS。
-constexpr char kPSI[] = R"(
+const std::string kPSI = WithUnitClip(R"(
 Texture2D g_tex : register(t0);
 SamplerState g_sampler : register(s0);
 struct PSInI {
@@ -163,10 +203,10 @@ struct PSInI {
 };
 float4 PSMain(PSInI i) : SV_Target {
     float4 t = g_tex.Sample(g_sampler, i.uv);   // BGRA8（straight alpha）
-    float a = t.a * i.color.a;
+    float a = t.a * i.color.a * UnitClipCoverage(i.svpos.xy);
     return float4(t.rgb * i.color.rgb * a, a);   // straight → 预乘（ADR-013）
 }
-)";
+)" );
 
 // 渐变批（LUT 采样 + 圆角矩形 SDF 裁形）：顶点携带 LUT 采样 u（可越界，由
 // sampler 地址模式处理 Pad/Repeat/Reflect）+ SDF 参数。LUT 是 N×1 的 BGRA8 色带，
@@ -200,7 +240,7 @@ VSOut VSMain(VSIn i) {
 }
 )";
 
-constexpr char kPSGrad[] = R"(
+const std::string kPSGrad = WithUnitClip(R"(
 Texture2D g_lut : register(t0);
 SamplerState g_sampler : register(s0);   // 地址模式：CLAMP/WRAP/MIRROR
 struct PSIn {
@@ -220,11 +260,11 @@ float sdRoundBox4(float2 p, float2 b, float4 r) {
 float4 PSMain(PSIn i) : SV_Target {
     float4 t = g_lut.Sample(g_sampler, float2(i.u, 0.5));   // straight BGRA8
     float  d = sdRoundBox4(i.local, i.ext, i.radii);
-    float  cov = 1.0 - smoothstep(-0.5, 0.5, d);
+    float  cov = (1.0 - smoothstep(-0.5, 0.5, d)) * UnitClipCoverage(i.svpos.xy);
     float  a = t.a * i.color.a;
     return float4(t.rgb * a * cov, a * cov);               // straight → 预乘（ADR-013）
 }
-)";
+)" );
 
 // 形状批（SDF 图元）：一个四边形 + 局部空间有符号距离 + 1 像素过渡带 AA。
 // kind：0 胶囊（线段）/ 1 椭圆 / 2 圆角矩形；halfStroke = 0 填充，> 0 描边。
@@ -264,7 +304,7 @@ VSOutS VSMain(VSInS i) {
 }
 )";
 
-constexpr char kPSS[] = R"(
+const std::string kPSS = WithUnitClip(R"(
 struct PSInS {
     float4 svpos     : SV_Position;
     float2 local     : TEXCOORD0;
@@ -319,10 +359,11 @@ float4 PSMain(PSInS i) : SV_Target {
         cov = 1.0 - smoothstep(-0.5, 0.5, d);
     }
     float4 c = i.color;
+    const float clipCov = UnitClipCoverage(i.svpos.xy);
     c.rgb *= c.a;                        // straight → 预乘（ADR-013）
-    return float4(c.rgb * cov, c.a * cov);
+    return float4(c.rgb * cov * clipCov, c.a * cov * clipCov);
 }
-)";
+)" );
 
 bool CompileShader(const char* src, const char* entry, const char* target, ID3DBlob** blob, String& error) {
     ID3DBlob* err = nullptr;
@@ -524,11 +565,25 @@ void Painter::StrokeLine(Vec2 p0, Vec2 p1, Color color, float widthDip, float sc
     p0.y += originDipY_;
     p1.x += originDipX_;
     p1.y += originDipY_;
-    const float x0 = p0.x * scale;
-    const float y0 = p0.y * scale;
-    const float x1 = p1.x * scale;
-    const float y1 = p1.y * scale;
-    const float half = std::max(widthDip * scale, 1.f) * 0.5f;
+    float x0 = p0.x * scale;
+    float y0 = p0.y * scale;
+    float x1 = p1.x * scale;
+    float y1 = p1.y * scale;
+    const float wPx = std::max(widthDip * scale, 1.f);
+    const float half = wPx * 0.5f;
+    // 细轴对齐线（1px 级别）要落在像素中心：背景矩形在发射期已把边界取整到
+    // 整物理像素，若线心停在小数相位，SDF 的 1px 过渡带会跨两行半透明，
+    // 在容器底色（如白底）上露出一条虚边。斜线与粗线保持原样，不做吸附。
+    if (wPx <= 1.5f) {
+        const auto snap = [](float v) { return std::round(v - 0.5f) + 0.5f; };
+        if (std::abs(y1 - y0) < 0.01f) {
+            y0 = y1 = snap(y0);
+            x0 = snap(x0); x1 = snap(x1);
+        } else if (std::abs(x1 - x0) < 0.01f) {
+            x0 = x1 = snap(x0);
+            y0 = snap(y0); y1 = snap(y1);
+        }
+    }
     const float cx = (x0 + x1) * 0.5f;
     const float cy = (y0 + y1) * 0.5f;
     const float hw = std::abs(x1 - x0) * 0.5f + half;
@@ -593,6 +648,38 @@ void Painter::StrokeRoundRect(const Rect& dipRect, float radiusDip, float widthD
     StrokeRoundRect(dipRect, CornerRadii(radiusDip), widthDip, color, scale);
 }
 
+// 像素对齐的边框带（CSS border 的内描边语义，用于圆角边框）：
+// 外缘与背景填充同一条 d=0 边界（round 到整物理像素）→ 边框与底色之间不露缝；
+// 内缘与布局的内容盒起点同口径 —— round((盒边 + 边框宽) * scale)；
+// 带宽取四边里最窄的那个物理内缩 → 子项（按钮 hover 背景）压不到边框。
+// 描边中心线落在像素中心 → 该像素覆盖率 1，相邻像素 0，整条边框实心。
+void Painter::StrokeBorderBand(const Rect& dipRect, const CornerRadii& radii, float widthDip,
+                                Color color, float scale) {
+    const float ox0 = std::round((dipRect.x + originDipX_) * scale);
+    const float oy0 = std::round((dipRect.y + originDipY_) * scale);
+    const float ox1 = std::round((dipRect.x + originDipX_ + dipRect.w) * scale);
+    const float oy1 = std::round((dipRect.y + originDipY_ + dipRect.h) * scale);
+    const float w = ox1 - ox0, h = oy1 - oy0;
+    if (w <= 0.f || h <= 0.f) return;
+    const float ix0 = std::round((dipRect.x + originDipX_ + widthDip) * scale);
+    const float iy0 = std::round((dipRect.y + originDipY_ + widthDip) * scale);
+    const float ix1 = std::round((dipRect.x + originDipX_ + dipRect.w - widthDip) * scale);
+    const float iy1 = std::round((dipRect.y + originDipY_ + dipRect.h - widthDip) * scale);
+    float npx = std::min(std::min(ix0 - ox0, ox1 - ix1), std::min(iy0 - oy0, oy1 - iy1));
+    npx = std::max(1.f, npx);
+    if (w <= npx || h <= npx) return;          // 边框比盒子还宽：退化，不画
+    const float half = npx * 0.5f;
+    // 路径盒 = 外盒内缩 npx（带宽铺在外缘内侧），中心与外盒同心
+    const float cx = (ox0 + ox1) * 0.5f, cy = (oy0 + oy1) * 0.5f;
+    const float hw = (w - npx) * 0.5f, hh = (h - npx) * 0.5f;
+    float r[4] = {radii.tl * scale - half, radii.tr * scale - half,
+                  radii.br * scale - half, radii.bl * scale - half};
+    for (int i = 0; i < 4; ++i) if (r[i] < 0.f) r[i] = 0.f;
+    ClampRadii(r, hw * 2.f, hh * 2.f);
+    PushShapeQuad(cx, cy, hw + half, hh + half, hw, hh, 0.f, 0.f, 0.f, half, color, 2,
+                  CornerRadii{r[0], r[1], r[2], r[3]});
+}
+
 // 阴影（box-shadow 子集）：kind 3 = 阴影圆角矩形，halfStroke 复用为 blur 像素。
 // quad 外扩 blur 让衰减带有采样范围；SDF 参数（半 ext / 圆角）仍是元素盒本身。
 void Painter::ShadowRoundRect(const Rect& dipRect, const CornerRadii& radii, float blurDip,
@@ -652,6 +739,7 @@ Device::~Device() {
                                    reinterpret_cast<ID3D11DeviceChild*>(vb_),
                                    reinterpret_cast<ID3D11DeviceChild*>(ib_),
                                    reinterpret_cast<ID3D11DeviceChild*>(cb_),
+                                   reinterpret_cast<ID3D11DeviceChild*>(cbClip_),
                                    reinterpret_cast<ID3D11DeviceChild*>(blend_),
                                    reinterpret_cast<ID3D11DeviceChild*>(blendGlyph_),
                                    reinterpret_cast<ID3D11DeviceChild*>(raster_),
@@ -769,7 +857,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psBlob = nullptr;
-    if (!CompileShader(kPS, "PSMain", "ps_5_0", &psBlob, error)) return false;
+    if (!CompileShader(kPS.c_str(), "PSMain", "ps_5_0", &psBlob, error)) return false;
     hr = dev_->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps_);
     psBlob->Release();
     if (FAILED(hr)) {
@@ -797,7 +885,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psGBlob = nullptr;
-    if (!CompileShader(kPSG, "PSMain", "ps_5_0", &psGBlob, error)) return false;
+    if (!CompileShader(kPSG.c_str(), "PSMain", "ps_5_0", &psGBlob, error)) return false;
     hr = dev_->CreatePixelShader(psGBlob->GetBufferPointer(), psGBlob->GetBufferSize(), nullptr, &psG_);
     psGBlob->Release();
     if (FAILED(hr)) {
@@ -841,7 +929,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psSBlob = nullptr;
-    if (!CompileShader(kPSS, "PSMain", "ps_5_0", &psSBlob, error)) return false;
+    if (!CompileShader(kPSS.c_str(), "PSMain", "ps_5_0", &psSBlob, error)) return false;
     hr = dev_->CreatePixelShader(psSBlob->GetBufferPointer(), psSBlob->GetBufferSize(), nullptr, &psS_);
     psSBlob->Release();
     if (FAILED(hr)) {
@@ -852,7 +940,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     // 图像管线（彩色纹理采样批）：顶点格式同字形批 → 复用 vsG_/layoutG_，
     // 只需新的 PS（彩色纹理）与线性采样器（图像常被缩放绘制）
     ID3DBlob* psIBlob = nullptr;
-    if (!CompileShader(kPSI, "PSMain", "ps_5_0", &psIBlob, error)) return false;
+    if (!CompileShader(kPSI.c_str(), "PSMain", "ps_5_0", &psIBlob, error)) return false;
     hr = dev_->CreatePixelShader(psIBlob->GetBufferPointer(), psIBlob->GetBufferSize(), nullptr, &psI_);
     psIBlob->Release();
     if (FAILED(hr)) {
@@ -896,7 +984,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psGradBlob = nullptr;
-    if (!CompileShader(kPSGrad, "PSMain", "ps_5_0", &psGradBlob, error)) return false;
+    if (!CompileShader(kPSGrad.c_str(), "PSMain", "ps_5_0", &psGradBlob, error)) return false;
     hr = dev_->CreatePixelShader(psGradBlob->GetBufferPointer(), psGradBlob->GetBufferSize(),
                                  nullptr, &psGrad_);
     psGradBlob->Release();
@@ -934,6 +1022,16 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     hr = dev_->CreateBuffer(&cbd, nullptr, &cb_);
     if (FAILED(hr)) {
         error = L"CreateBuffer(cb) failed";
+        return false;
+    }
+
+    D3D11_BUFFER_DESC clipCbd{};
+    clipCbd.ByteWidth = sizeof(UnitClipCb);
+    clipCbd.Usage = D3D11_USAGE_DEFAULT;
+    clipCbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    hr = dev_->CreateBuffer(&clipCbd, nullptr, &cbClip_);
+    if (FAILED(hr)) {
+        error = L"CreateBuffer(cbClip) failed";
         return false;
     }
 
@@ -1243,6 +1341,23 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
     for (uint32_t u = 0; u < unitCount; ++u) {
         const uint32_t first = unitFirstSeg_[u], last = unitFirstSeg_[u + 1];
         if (first == last) continue;
+
+        // per-unit 圆角裁剪：scissor 仍负责轴对齐边界，这里补 SDF 圆角覆盖率。
+        UnitClipCb clip{};
+        const ClipShape& shape = units[u].clipShape;
+        if (shape.enabled && shape.halfW > 0.f && shape.halfH > 0.f) {
+            clip.rect[0] = shape.centerX;
+            clip.rect[1] = shape.centerY;
+            clip.rect[2] = shape.halfW;
+            clip.rect[3] = shape.halfH;
+            clip.radii[0] = shape.r0;
+            clip.radii[1] = shape.r1;
+            clip.radii[2] = shape.r2;
+            clip.radii[3] = shape.r3;
+            clip.enabled[0] = 1.f;
+        }
+        ctx_->UpdateSubresource(cbClip_, 0, nullptr, &clip, 0, 0);
+        ctx_->PSSetConstantBuffers(1, 1, &cbClip_);
 
         // 裁剪（scissor）：滚动容器的内容裁到视口内；空矩形表示整单元不画
         const Rect& c = units[u].clipPx;

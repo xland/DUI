@@ -216,8 +216,9 @@ public:
         return p;
     }
 
-    void Commit(graphics::Painter* p, const Rect& clipPx) {
-        units_.push_back(graphics::DrawUnit{p, clipPx});
+    void Commit(graphics::Painter* p, const Rect& clipPx,
+                const graphics::ClipShape& clipShape) {
+        units_.push_back(graphics::DrawUnit{p, clipPx, clipShape});
     }
 
     const std::vector<graphics::DrawUnit>& Units() const noexcept { return units_; }
@@ -234,6 +235,64 @@ Rect IntersectRect(const Rect& a, const Rect& b) {
     const float x1 = std::min(a.Right(), b.Right());
     const float y1 = std::min(a.Bottom(), b.Bottom());
     return Rect{x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};
+}
+
+// 圆角裁剪参数（物理像素）。半径规则与 Graphics 的 ClampRadii 一致，
+// 发射期与像素着色器看到的边界必须完全重合。
+void ClampRadiiPx(float r[4], float w, float h) {
+    const float lim = std::min(w, h) * 0.5f;
+    for (int i = 0; i < 4; ++i) r[i] = std::clamp(r[i], 0.f, lim);
+    float f = 1.f;
+    const float top = r[0] + r[1], bottom = r[2] + r[3];
+    const float left = r[0] + r[3], right = r[1] + r[2];
+    if (top > w && top > 0.f) f = std::min(f, w / top);
+    if (bottom > w && bottom > 0.f) f = std::min(f, w / bottom);
+    if (left > h && left > 0.f) f = std::min(f, h / left);
+    if (right > h && right > 0.f) f = std::min(f, h / right);
+    if (f < 1.f) for (int i = 0; i < 4; ++i) r[i] *= f;
+}
+
+graphics::ClipShape MakeClipShapePx(const Rect& rPx, const CornerRadii& radiiDip, float scale) {
+    graphics::ClipShape s;
+    if (rPx.w <= 0.f || rPx.h <= 0.f) return s;
+    float rr[4] = {radiiDip.tl * scale, radiiDip.tr * scale,
+                   radiiDip.br * scale, radiiDip.bl * scale};
+    ClampRadiiPx(rr, rPx.w, rPx.h);
+    bool rounded = false;
+    for (float v : rr) if (v > 0.5f) { rounded = true; break; }
+    if (!rounded) return s;   // 无圆角：scissor 已足够，避免无谓 PS 分支
+    s.centerX = rPx.x + rPx.w * 0.5f;
+    s.centerY = rPx.y + rPx.h * 0.5f;
+    s.halfW = rPx.w * 0.5f;
+    s.halfH = rPx.h * 0.5f;
+    s.r0 = rr[0]; s.r1 = rr[1]; s.r2 = rr[2]; s.r3 = rr[3];
+    s.enabled = true;
+    return s;
+}
+
+float SdRoundBoxPx(float px, float py, const graphics::ClipShape& s) {
+    const float x = px - s.centerX, y = py - s.centerY;
+    float r0 = s.r0, r1 = s.r1, r2 = s.r2, r3 = s.r3;
+    float rx = x > 0.f ? r1 : r0;
+    float ry = x > 0.f ? r2 : r3;
+    const float rr = y > 0.f ? ry : rx;
+    const float qx = std::fabs(x) - s.halfW + rr;
+    const float qy = std::fabs(y) - s.halfH + rr;
+    return std::min(std::max(qx, qy), 0.f)
+         + std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) - rr;
+}
+
+// 子裁剪 AABB 完全落在父圆角形状内时才用子形状（内层圆角更精确）；
+// 否则保留父形状，scissor 已把范围收到子的 AABB。
+graphics::ClipShape CombineClipShape(const graphics::ClipShape& parent,
+                                     const graphics::ClipShape& child) {
+    if (!parent.enabled) return child;
+    if (!child.enabled) return parent;
+    const float xs[2] = {child.centerX - child.halfW, child.centerX + child.halfW};
+    const float ys[2] = {child.centerY - child.halfH, child.centerY + child.halfH};
+    for (float x : xs) for (float y : ys)
+        if (SdRoundBoxPx(x, y, parent) > 0.5f) return parent;
+    return child;
 }
 
 // 收集器：遍历可见树 → 绘制单元。
@@ -298,14 +357,15 @@ public:
         // 内容裁剪（TextBox/TextArea 的文本溢出）：背景仍画在父级单元，
         // 元素自身内容切到新单元（裁剪 = 内容矩形 ∩ 当前裁剪）。
         Rect clipRect{};
+        CornerRadii clipRadii{};
         bool clipped = e->ContentClipRect(clipRect);
-        // overflow: hidden / scroll → 子内容裁剪到元素盒（CSS 裁的是 padding box；
-        // 边框是内描边不占盒，故元素盒即 padding box）。Scroll 与 Hidden 同义，
-        // 滚动条由 Scroller 控件负责。
+        // overflow: hidden / scroll → 子内容裁剪到 padding box（边框内缘），
+        // 有圆角时按内缘圆角裁剪。Scroll 与 Hidden 同义，滚动条由 Scroller 负责。
         if (!clipped) {
             const uint32_t ov = ResolveProperty(e, Prop::Overflow, ctx).u;
             if (ov != static_cast<uint32_t>(Overflow::Visible)) {
-                clipRect = e->Bounds();
+                clipRect = PaddingBoxOf(e, scale_);
+                clipRadii = InnerClipRadiiOf(e);
                 clipped = true;
             }
         }
@@ -315,7 +375,7 @@ public:
         if (!hidden) DrawBackground(e, ctx);
 
         ClipState st;
-        if (clipped) st = BeginClip(clipRect, elemAlpha);
+        if (clipped) st = BeginClip(clipRect, clipRadii, elemAlpha);
         if (!hidden) {
             if (e->GetKind() == Kind::Text) DrawTextContent(e, ctx, *painter_, scale_);
             e->OnPaint(*painter_, ctx, scale_);   // 自定义绘制钩子（背景之后、子元素之前）
@@ -370,7 +430,7 @@ private:
         return v;
     }
 
-    void Commit() { list_.Commit(painter_, clipPx_); }
+    void Commit() { list_.Commit(painter_, clipPx_, clipShape_); }
 
     // 每取一个新 Painter 都要带上当前组合变换（变换烘进顶点，按单元独立）
     // 与累计不透明度（跨越裁剪 / 滚动单元时不能丢）
@@ -432,11 +492,12 @@ private:
     struct ClipState {
         Vec2 origin{};
         Rect clip{};
+        graphics::ClipShape shape{};
         float alpha = 1.f;
     };
 
-    ClipState BeginClip(const Rect& dipRect, float alpha) {
-        ClipState st{origin_, clipPx_, alpha};
+    ClipState BeginClip(const Rect& dipRect, const CornerRadii& radii, float alpha) {
+        ClipState st{origin_, clipPx_, clipShape_, alpha};
         Commit();
         painter_ = AcquirePainter(st.origin, alpha);
         // scissor 只能轴对齐，故取变换后四个角点的 AABB：旋转的裁剪盒不会
@@ -456,7 +517,22 @@ private:
         const float b = std::max(std::max(p0.y, p1.y), std::max(p2.y, p3.y));
         const Rect winPx{l, t, r - l, b - t};
         clipPx_ = IntersectRect(winPx, st.clip);
+
+        // 圆角 SDF 用未变换的整像素边界，与背景 SDF 的 round 口径一致。
+        // 有 transform 时圆角也随之旋转，当前 per-unit 常量无法表达 → 退回矩形 scissor。
+        graphics::ClipShape child;
+        if (eff.IsIdentity()) {
+            const Rect exact{std::round(x0), std::round(y0),
+                             std::round(x1) - std::round(x0),
+                             std::round(y1) - std::round(y0)};
+            child = MakeClipShapePx(exact, radii, scale_);
+        }
+        clipShape_ = CombineClipShape(st.shape, child);
         return st;
+    }
+
+    ClipState BeginClip(const Rect& dipRect, float alpha) {
+        return BeginClip(dipRect, CornerRadii{}, alpha);
     }
 
     void EndClip(const ClipState& st) {
@@ -464,6 +540,7 @@ private:
         painter_ = AcquirePainter(st.origin, st.alpha);
         origin_ = st.origin;
         clipPx_ = st.clip;
+        clipShape_ = st.shape;
     }
 
     // 阴影（box-shadow 子集）：画在元素背景之下，且先于背景的透明早退 ——
@@ -482,7 +559,7 @@ private:
         }
     }
 
-    // 边框（CSS border 子集）：实线/虚线、等宽或分边、内描边（画在盒内缘，不改布局盒）。
+    // 边框（CSS border 子集）：实线/虚线、等宽或分边；占盒内空间，描边带落在边框盒内。
     // 等宽：路径 = 盒内缩 边框宽/2 的圆角矩形，描边带正好落在 [盒内缘, 盒外缘] 之间；
     //       内缘圆角 = 元素圆角 − 边框宽/2（描边带中心线上的半径）。
     // 分边：四条边各自成带（中心线在盒内缘向内 半宽），角部按直角对接（不做 CSS 斜接）；
@@ -490,7 +567,10 @@ private:
     void DrawBorder(Element* e, const StyleContext& ctx) {
         const StyleValue bc = ResolveProperty(e, Prop::BorderColor, ctx);
         if (bc.u == 0) return;                    // 透明 = 无边框
-        const Thickness bw = ValueAsThickness(ResolveProperty(e, Prop::BorderWidth, ctx));
+        // 边框宽量化到整物理像素：与布局侧（ElementBorderBox）同一口径 →
+        // 四边等厚，且带的内缘恰好是内容盒起点（子项压不到边框）。
+        const Thickness bw = QuantizeBorderWidth(
+            ValueAsThickness(ResolveProperty(e, Prop::BorderWidth, ctx)), scale_);
         if (bw.left <= 0.f && bw.top <= 0.f && bw.right <= 0.f && bw.bottom <= 0.f) return;
         const Rect b = e->Bounds();
         if (b.w <= 0.f || b.h <= 0.f) return;
@@ -501,6 +581,15 @@ private:
         const bool uniform = bw.left == bw.top && bw.top == bw.right && bw.right == bw.bottom;
         if (uniform) {
             const float w = bw.left;
+            if (style == 0) {
+                // 实线边框走像素对齐的边框带（圆角与方角同一条路径）：
+                //   外缘 = round(盒边 * scale) → 与背景填充同一条边界，接缝不露底色；
+                //   带宽 = 四边里最窄的物理内缩 = 整物理像素 → 四边一样厚；
+                //   内缘 ≤ 内容盒起点 → 子项（按钮 hover 背景）压不到边框。
+                painter_->StrokeBorderBand(b, r, w, col, scale_);
+                return;
+            }
+            // 虚线：沿中心线切段（与填充路径无关，保持原实现）
             const float half = w * 0.5f;
             CornerRadii inner{
                 std::max(0.f, r.tl - half), std::max(0.f, r.tr - half),
@@ -508,11 +597,7 @@ private:
             };
             const Rect inset{b.x + half, b.y + half, b.w - w, b.h - w};
             if (inset.w <= 0.f || inset.h <= 0.f) return;
-            if (style == 0) {
-                painter_->StrokeRoundRect(inset, inner, w, col, scale_);
-            } else {
-                AppendDashRoundRect(inset, inner, w, col, style, scale_);
-            }
+            AppendDashRoundRect(inset, inner, w, col, style, scale_);
             return;
         }
         // 分边：四条边各自的带（中心线在盒内缘向内 半宽），角部直角对接
@@ -525,10 +610,32 @@ private:
             {{xl, yb}, {xr, yb}, bw.bottom},   // 下
             {{xl, yt}, {xl, yb}, bw.left},     // 左
         };
-        for (const Side& s : sides) {
+        for (size_t i = 0; i < 4; ++i) {
+            const Side& s = sides[i];
             if (s.w <= 0.f) continue;
             if (style == 0) {
-                painter_->StrokeLine(s.a, s.e, col, s.w, scale_);
+                // 实线分边同样用填充带（Rect 图元在发射期把边界取整到整物理像素）：
+                // 带的内缘 = round((盒边 + 该边边框宽) * scale)，与布局的内容盒起点
+                // 同一口径 → 子项压不到边框；四条带互不重叠，角部由上/下带覆盖。
+                const CornerRadii none{};
+                const float midH = b.h - bw.top - bw.bottom;
+                switch (i) {
+                case 0:
+                    painter_->FillRoundedRect({ b.x, b.y, b.w, bw.top }, none, col, 1.f, scale_);
+                    break;
+                case 1:
+                    if (midH > 0.f)
+                        painter_->FillRoundedRect({ b.Right() - bw.right, b.y + bw.top, bw.right, midH },
+                                                  none, col, 1.f, scale_);
+                    break;
+                case 2:
+                    painter_->FillRoundedRect({ b.x, b.Bottom() - bw.bottom, b.w, bw.bottom }, none, col, 1.f, scale_);
+                    break;
+                default:
+                    if (midH > 0.f)
+                        painter_->FillRoundedRect({ b.x, b.y + bw.top, bw.left, midH }, none, col, 1.f, scale_);
+                    break;
+                }
             } else {
                 const Vec2 pts[2] = {s.a, s.e};
                 AppendDashPolyline(pts, 2, style, s.w, col, scale_);
@@ -621,6 +728,7 @@ private:
 
         const Vec2 savedOrigin = origin_;
         const Rect savedClip = clipPx_;
+        const graphics::ClipShape savedShape = clipShape_;
 
         // 内容单元：原点 = 父级原点 − 滚动偏移；裁剪 = 视口（加父级原点平移到
         // 窗口空间，嵌套时随外层滚动一起移动）∩ 当前裁剪。
@@ -634,6 +742,14 @@ private:
         const Rect vpWinPx{(vp.x + savedOrigin.x) * scale_, (vp.y + savedOrigin.y) * scale_,
                            vp.w * scale_, vp.h * scale_};
         clipPx_ = IntersectRect(vpWinPx, savedClip);
+        graphics::ClipShape vpShape;
+        if (xform_.IsIdentity()) {
+            const Rect exact{std::round(vpWinPx.x), std::round(vpWinPx.y),
+                             std::round(vpWinPx.Right()) - std::round(vpWinPx.x),
+                             std::round(vpWinPx.Bottom()) - std::round(vpWinPx.y)};
+            vpShape = MakeClipShapePx(exact, InnerClipRadiiOf(sc), scale_);
+        }
+        clipShape_ = CombineClipShape(savedShape, vpShape);
 
         // 与 Collect() 同规则；Fixed 记录 savedClip（视口求交之前），绕过本层视口 scissor。
         const bool lift = !inFixedLayer_ && FixedCount() != 0;
@@ -654,6 +770,7 @@ private:
         painter_ = AcquirePainter(savedOrigin, alpha);
         origin_ = savedOrigin;
         clipPx_ = savedClip;
+        clipShape_ = savedShape;
 
         // 滚动条：压在内容之上
         if (!sc->Hidden()) sc->PaintScrollBars(*painter_, scale_);
@@ -664,6 +781,7 @@ private:
     graphics::Painter* painter_ = nullptr;
     Vec2 origin_{};
     Rect clipPx_{};
+    graphics::ClipShape clipShape_{};   // 当前单元的圆角裁剪形状
     Transform2D xform_{};   // 当前组合变换（布局 DIP 空间；下传时按 scale 共轭）
     bool inFixedLayer_ = false;   // 绘制 Fixed 层时不再二次收集
 };

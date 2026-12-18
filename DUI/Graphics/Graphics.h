@@ -152,6 +152,14 @@ public:
     void StrokeRoundRect(const Rect& dipRect, const CornerRadii& radii, float widthDip, Color color, float scale);
     void StrokeRoundRect(const Rect& dipRect, float radiusDip, float widthDip, Color color, float scale);
 
+    // 像素对齐的边框带（CSS border 的"内描边"语义）：
+    // 外盒对齐到整数物理像素（与背景填充同一条 d=0 边界 → 接缝不露底色），
+    // 带宽取整为整数物理像素并从外缘向内铺，描边中心线落在像素中心上
+    // → 整条边框是实心的一条像素；普通等距描边在 1.25x/1.5x 缩放下 1 DIP
+    // 边框会摊到两行各半，底色透出来就像边框"虚"了一截。
+    void StrokeBorderBand(const Rect& dipRect, const CornerRadii& radii, float widthDip,
+                          Color color, float scale);
+
     // 阴影（box-shadow 子集）：把元素边框盒按 blur 软化成投影（Shape 批 kind=3）。
     // quad 外扩 blur，SDF 仍以 dipRect 为边界；blur<=0 时由调用方退化成普通矩形。
     void ShadowRoundRect(const Rect& dipRect, const CornerRadii& radii, float blurDip, Color color, float scale);
@@ -192,11 +200,21 @@ private:
 void StrokeDashedPolyline(Painter& p, const Vec2* points, size_t count,
                           Color color, float widthDip, const Dash& dash, float scale);
 
-// 一个绘制单元 = 一个 Painter + 裁剪矩形（物理像素）。
+// 一个绘制单元 = 一个 Painter + scissor 矩形 + 可选圆角裁剪形状（物理像素）。
 // 滚动容器的内容单独成单元，用 scissor 裁到视口内；单元顺序即绘制顺序。
+// clipShape 只用于 Overflow 圆角裁剪：enabled=true 时像素着色器再乘一次圆角 SDF
+// 覆盖率；scissor 仍是轴对齐边界，二者互补。
+struct ClipShape {
+    float centerX = 0.f, centerY = 0.f;   // 物理像素
+    float halfW = 0.f, halfH = 0.f;
+    float r0 = 0.f, r1 = 0.f, r2 = 0.f, r3 = 0.f;   // 左上 / 右上 / 右下 / 左下
+    bool  enabled = false;
+};
+
 struct DrawUnit {
     const Painter* painter = nullptr;
-    Rect clipPx{};        // 物理像素裁剪矩形；w/h <= 0 表示整单元不绘制
+    Rect clipPx{};              // 物理像素裁剪矩形；w/h <= 0 表示整单元不绘制
+    ClipShape clipShape{};      // 圆角裁剪（仅 enabled 时生效）
 };
 
 // ---------------------------------------------------------------------------

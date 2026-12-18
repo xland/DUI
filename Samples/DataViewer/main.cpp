@@ -126,7 +126,6 @@ protected:
         dui::Panel* table = root->AddChild<dui::Panel>(dui::Style()
             .FlexDirection(dui::FlexDirection::Column)
             .FlexGrow(1.f).FlexBasis(0.f).FlexShrink(0.f)
-            .BoxSizing(dui::BoxSizing::BorderBox)
             .BorderWidth(1.f).BorderColor(kTableBorder)
             .Background(0xFFFFFFFF));
 

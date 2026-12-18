@@ -60,11 +60,11 @@ void Scroller::ClampScroll() {
 // ---------------------------------------------------------------------------
 
 Rect Scroller::Viewport() const {
-    const Rect b = Bounds();   // 绝对 DIP（Arrange 结果）
-    // border-box：边框占盒内空间 → 视口再扣边框宽度
-    return Rect{b.x + pad_.left + border_.left, b.y + pad_.top + border_.top,
-                b.w - pad_.left - pad_.right - border_.left - border_.right,
-                b.h - pad_.top - pad_.bottom - border_.top - border_.bottom};
+    const Rect b = PaddingBoxOf(this);   // 绝对 DIP：Bounds 内缩边框
+    const float w = b.w - pad_.left - pad_.right;
+    const float h = b.h - pad_.top - pad_.bottom;
+    return Rect{b.x + pad_.left, b.y + pad_.top,
+                w > 0.f ? w : 0.f, h > 0.f ? h : 0.f};
 }
 
 float Scroller::MaxScrollX() const {
@@ -91,7 +91,7 @@ bool Scroller::HorizontalBarVisible() const {
 
 Rect Scroller::VerticalTrackRect() const {
     // 贴**元素右缘**（浏览器语义：滚动条在 padding box 外缘 = border 内缘）。
-    // 框架的 border 是内描边（不占布局空间）→ padding box = 元素盒内缩边框宽。
+    // BorderBox-only：padding box = 元素盒内缩边框宽，滚动条贴其外缘。
     // 早期版本贴"内容盒右缘"，有 padding 时滚动条会离右边缘隔一段（看着不贴边）。
     const Rect b = Bounds();
     const Rect pb{b.x + border_.left, b.y + border_.top,
@@ -214,13 +214,9 @@ void Scroller::EndBarDrag() {
 Vec2 Scroller::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) const {
     const StyleValue pv = ResolveProperty(this, Prop::Padding, ctx);
     pad_ = {pv.f, pv.extra[0], pv.extra[1], pv.extra[2]};
-    // border-box 盒模型：边框占盒内空间 → 视口要扣掉边框宽度
-    border_ = Thickness{};
-    if (ResolveProperty(this, Prop::BoxSizing, ctx).u ==
-        static_cast<uint32_t>(dui::BoxSizing::BorderBox)) {
-        const StyleValue bv = ResolveProperty(this, Prop::BorderWidth, ctx);
-        border_ = {bv.f, bv.extra[0], bv.extra[1], bv.extra[2]};
-    }
+    // BorderBox-only：边框占盒内空间 → 视口恒扣掉边框宽度
+    const StyleValue bv = ResolveProperty(this, Prop::BorderWidth, ctx);
+    border_ = {bv.f, bv.extra[0], bv.extra[1], bv.extra[2]};
 
     // 主轴不限（内容可溢出 → 可滚动），交叉轴受视口约束（列表项拉满视口宽）
     const bool row = ResolveProperty(this, Prop::FlexDirection, ctx).u ==

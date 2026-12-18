@@ -82,6 +82,7 @@ private:
     ID3D11Buffer*           vb_ = nullptr;
     ID3D11Buffer*           ib_ = nullptr;
     ID3D11Buffer*           cb_ = nullptr;
+    ID3D11Buffer*           cbClip_ = nullptr;   // b1：per-unit 圆角裁剪 SDF
     ID3D11BlendState*       blend_ = nullptr;
     ID3D11RasterizerState*  raster_ = nullptr;
     // 字形管线（图集采样批）

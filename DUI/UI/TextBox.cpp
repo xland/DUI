@@ -329,7 +329,7 @@ float TextBox::BarThickness(bool vertical, bool thumb) const {
 
 Rect TextBox::VerticalTrackRect() const {
     // 贴**元素右缘**（浏览器语义：滚动条在 padding box 外缘）。
-    // 框架的 border 是内描边（画在盒内缘、不占布局空间）→ 轨道 = 元素盒内缩边框宽，
+    // BorderBox-only → 轨道 = 元素盒内缩边框宽，
     // 滚动条贴在边框内侧、不压边框，也不像"贴内容盒右缘"那样隔着一段 padding。
     const Thickness bw = ValueAsThickness(ResolveProperty(this, Prop::BorderWidth));
     const Rect b = Bounds();
@@ -681,7 +681,8 @@ Vec2 TextBox::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) 
         if (TryResolve(this, Prop::Width, ctx, wv)) {
             const StyleValue pv = ResolveProperty(this, Prop::Padding, ctx);
             const Thickness pad{pv.f, pv.extra[0], pv.extra[1], pv.extra[2]};
-            wrapW = wv.f - pad.left - pad.right;
+            const Thickness bw = ValueAsThickness(ResolveProperty(this, Prop::BorderWidth, ctx));
+            wrapW = wv.f - pad.left - pad.right - bw.left - bw.right;
         } else {
             wrapW = contentAvail.x;
         }

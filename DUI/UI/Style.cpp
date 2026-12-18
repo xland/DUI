@@ -210,7 +210,7 @@ Style& Style::CornerRadius(const CornerRadii& r) {
     return *this;
 }
 
-// 边框（实线/虚线、等宽或分边；绘制在盒内缘，不改布局盒）
+// 边框（实线/虚线、等宽或分边；占盒内空间，边框内缘之后才是 padding/content）
 Style& Style::BorderWidth(float dip) {
     // 标量 → 四边同值（与 Style::Padding(float) / Margin(float) 同一口径）
     StyleValue& v = Ensure(Prop::BorderWidth);
@@ -234,10 +234,6 @@ Style& Style::BorderColor(dui::Color c) {
 
 Style& Style::BorderStyle(dui::BorderStyle v) {
     return SetU(Prop::BorderStyle, static_cast<uint32_t>(v));
-}
-
-Style& Style::BoxSizing(dui::BoxSizing v) {
-    return SetU(Prop::BoxSizing, static_cast<uint32_t>(v));
 }
 
 // 窗口拖动区（app-region；继承属性）

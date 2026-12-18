@@ -66,7 +66,7 @@ inline constexpr AnimProp<Thickness> Padding{Prop::Padding};
 inline constexpr AnimProp<Thickness> Margin{Prop::Margin};
 // 四角圆角（四角同时补间；kFlagPaint → 只重绘，不重排）
 inline constexpr AnimProp<CornerRadii> CornerRadius{Prop::CornerRadius};
-// 边框宽度（四边同时补间；kFlagPaint → 只重绘，不重排）
+// 边框宽度（四边同时补间；占盒内空间，kFlagLayout | kFlagPaint → 每帧重排）
 inline constexpr AnimProp<Thickness> BorderWidth{Prop::BorderWidth};
 
 // 值的插值形态：决定补间时哪些通道参与插值

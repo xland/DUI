@@ -334,8 +334,7 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::CornerRadius:
     case Prop::Opacity:
     case Prop::Shadow:
-    // 边框（内描边，不改布局盒 → 只重绘）
-    case Prop::BorderWidth:
+    // 边框颜色 / 线型：只重绘；BorderWidth 占盒内空间，另见 Layout 组
     case Prop::BorderColor:
     case Prop::BorderStyle:
     // Paint 级 transform：只重收集顶点，不触发 Measure/Arrange
@@ -363,6 +362,9 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::ScrollbarThumbBorderColor:
     case Prop::ScrollbarThumbBorderWidth:
         return kFlagPaint;
+    // BorderWidth 既改内容盒也改边框绘制 → Layout + Paint
+    case Prop::BorderWidth:
+        return kFlagLayout | kFlagPaint;
     // Layout：需重新布局（含文本类排版属性，M5 拆出 Text 层）
     case Prop::FontSize:
     case Prop::FontWeight:
@@ -372,7 +374,6 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::Italic:
     case Prop::TextDecoration:
     case Prop::TextOverflow:   // 省略号截断要重排（截断点随宽度变）
-    case Prop::BoxSizing:     // 盒模型：内容区尺寸随之变化
     case Prop::Padding:
     case Prop::Margin:
     case Prop::Width:

@@ -155,7 +155,7 @@ C++20 聚合类型，用指派初始化。**成员顺序固定为 `durationMs` �
 | `dui::Rotation`                      | `float`            | 度                        | Paint  | 绕元素盒中心旋转                                              |
 | `dui::Scale`                         | `float`            | 倍率（1 = 原始大小）      | Paint  | 等比缩放，只改绘制                                            |
 | `dui::CornerRadius`                  | `dui::CornerRadii` | 左上 / 右上 / 右下 / 左下 | Paint  | 四角各自插值                                                  |
-| `dui::BorderWidth`                   | `dui::Thickness`   | 四边                      | Paint  | 四边同时补间（边框是内描边，不占盒）                          |
+| `dui::BorderWidth`                   | `dui::Thickness`   | 四边                      | Layout + Paint | 四边同时补间；边框占盒内空间，每帧重排并重绘边框      |
 | `dui::Width` / `Height`              | `float`            | DIP                       | Layout | 每帧全量重排，兄弟跟着回流                                    |
 | `dui::Left` / `Top`                  | `float`            | DIP                       | Layout | 仅 `Relative` / `Absolute` / `Fixed` 生效                     |
 | `dui::Padding` / `Margin`            | `dui::Thickness`   | 四边                      | Layout | 每帧重排整棵子树                                              |
@@ -166,7 +166,7 @@ C++20 聚合类型，用指派初始化。**成员顺序固定为 `durationMs` �
 
 |            | Paint 级                                                                                 | Layout 级                                                  |
 | ---------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| 标签       | `Opacity` / 颜色 / `Translation` / `Rotation` / `Scale` / `CornerRadius` / `BorderWidth` | `Width` / `Height` / `Left` / `Top` / `Padding` / `Margin` |
+| 标签       | `Opacity` / 颜色 / `Translation` / `Rotation` / `Scale` / `CornerRadius` | `Width` / `Height` / `Left` / `Top` / `Padding` / `Margin` / `BorderWidth`（Layout + Paint） |
 | 每帧成本   | 只重绘                                                                                   | 整棵子树重新 Measure / Arrange                             |
 | 兄弟元素   | 不动                                                                                     | 跟着回流                                                   |
 | `Bounds()` | 不变                                                                                     | 变                                                         |
@@ -268,7 +268,7 @@ handle.Stop();     // 立刻落到终值（并触发 OnStopped / OnFinished）
 
 ```cpp
 card->Animate(dui::CornerRadius, dui::CornerRadii{26.f, 4.f, 26.f, 4.f}, { .durationMs = 250 }).Start();
-card->Animate(dui::BorderWidth, dui::Thickness(2.f), { .durationMs = 250 }).Start();
+card->Animate(dui::BorderWidth, dui::Thickness(2.f), { .durationMs = 250 }).Start();  // Layout+Paint：内容区每帧变化
 ```
 
 `CornerRadii` / `Thickness` 的参数顺序：`CornerRadii(左上, 右上, 右下, 左下)`；`Thickness` 有三个构造 —— `Thickness(all)` / `Thickness(vertical, horizontal)`（CSS 顺序：先上下后左右）/ `Thickness(l, t, r, b)`。

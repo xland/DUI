@@ -399,6 +399,13 @@ public:
 
         if (clipped) EndClip(st);
 
+        // 边框画在子元素之后（背景/阴影/文字/子树之后）：见 DrawBackground 尾注。
+        // 仍画在 PaintOverlay 之前 —— 元素自己的 overlay（滚动条等）压在边框上。
+        if (!hidden) {
+            painter_->SetOpacity(elemAlpha);
+            DrawBorder(e, ctx);
+        }
+
         // Overlay：画在元素内容之上、裁剪之外（父级上下文）——贴边缘的滚动条等。
         // 与 CollectScroller 画 Scroller 滚动条同一层：坐标是父单元空间。
         if (!hidden) e->PaintOverlay(*painter_, scale_);
@@ -712,7 +719,10 @@ private:
                 painter_->FillRoundedRect(e->Bounds(), radii, bg.u, 1.f, scale_);
             }
         }
-        DrawBorder(e, ctx);   // 边框画在背景之上（CSS 同序）
+        // 边框不在这里画：Collect 在子元素之后调 DrawBorder —— 容器边框是
+        // "框住内容"的语义，溢出内容盒的子项（按钮 hover 背景、自绘图形）一律
+        // 盖不住它。与 DrawBorder 注释里"子项压不到边框"的既有约定一致，
+        // 由管线保证，而不是依赖布局恰好不溢出。
     }
 
     void CollectScroller(Scroller* sc, const StyleContext& ctx, uint32_t depth, float alpha) {
@@ -772,6 +782,13 @@ private:
         clipPx_ = savedClip;
         clipShape_ = savedShape;
 
+        // 边框画在滚动内容之后（与 Collect 同一语义：子项盖不住容器边框）。
+        // alpha 已含 Scroller 自身 opacity（Collect 传进来的是 elemAlpha）。
+        if (!sc->Hidden()) {
+            painter_->SetOpacity(alpha);
+            DrawBorder(sc, ctx);
+        }
+
         // 滚动条：压在内容之上
         if (!sc->Hidden()) sc->PaintScrollBars(*painter_, scale_);
     }
@@ -825,21 +842,78 @@ void App::RenderFrame(Window& window, const NativeWindow& native,
     collector.Collect(root, rootCtx);
     collector.Finish();
 
+    // 字形图集页 → Device（收集期可能触发新字形光栅，页被标脏 → 这里补传）。
+    SyncGlyphPages(device);
+
+    // 图像纹理同步：收集期（Svg 按显示尺寸 / DPI 重光栅）可能产生新纹理或脏像素，
+    // 与字形页一样在收集之后、Render 之前上传；控件已释放的纹理在此回收。
+    SyncTextures(device);
+
+    device.Render(list.Units().data(), static_cast<uint32_t>(list.Units().size()), native.Scale());
+    device.Present();
+}
+
+// 整树离屏渲染（自动化 UI 测试 / 视觉回归钩子）：与屏幕帧同一条
+// 失效检查 → 布局 → 收集管线，把整棵元素树渲染到 w×h 离屏 RT 并读回像素。
+// 窗口无需 Show / 消息循环；与 App::RenderOffscreen（手动 collect 命令）相对，
+// 本函数渲染真实元素树，布局 / 显隐 / 裁剪 / 层叠全走真实路径。
+// 放在 Frame.cpp：Collector / DrawList 是本文件的文件内类型。
+// scaleOverride > 0 时以它替代窗口 DPI 缩放（测试模拟高 DPI 屏）。
+bool App::CollectAndRenderTree(Window& window, graphics::Device& device,
+                               uint32_t w, uint32_t h, Bitmap& out,
+                               float scaleOverride) {
+    if (w == 0 || h == 0) return false;
+    Element* root = window.Root();
+    if (root == nullptr) return false;
+    const float scale = scaleOverride > 0.f ? scaleOverride : window.Scale();
+
+    // 与 RenderFrame 相同的失效语义：布局脏才重排；只重绘的帧跳过 Measure/Arrange
+    if (root->SubtreeDirty()) {
+        if (SubtreeLayoutDirty(root)) RunLayout(root, window.ClientSizeDip(), scale);
+        ClearDirtyTree(root);
+    }
+
+    static DrawList list;   // Painter 池跨帧复用（与帧路径同一约定）
+    list.Begin();
+    Collector collector(list, scale, Rect{0.f, 0.f, float(w), float(h)});
+    StyleContext rootCtx;
+    rootCtx.scale = scale;
+    collector.Collect(root, rootCtx);
+    collector.Finish();
+
+    // 收集期（可能触发新字形光栅 / 新纹理）之后的资源同步，同帧路径
+    SyncGlyphPages(device);
+    SyncTextures(device);
+
+    std::vector<uint8_t> pixels;
+    if (!device.RenderToTexture(list.Units().data(),
+                                static_cast<uint32_t>(list.Units().size()),
+                                scale, w, h, pixels)) {
+        return false;
+    }
+    out.width = w;
+    out.height = h;
+    out.pixels = std::move(pixels);
+    return true;
+}
+
+// 字形图集页 → Device。dirty 是进程级图集标志，对所有 Device 共享：新窗口 /
+// 重建的 Device 首次渲染时页已非 dirty（字形命中缓存未重新光栅），但本设备
+// 尚无纹理 → 必传。帧路径与离屏路径共用（离屏渲染发生在帧之外，得自己补）。
+void App::SyncGlyphPages(graphics::Device& device) {
+    text::Engine& en = text::Engine::Get();
+    text::GlyphAtlas& atlas = en.Atlas();
     for (text::AtlasPage& page : atlas.Pages()) {
-        // dirty 是进程级图集标志，对所有 Device 共享：新窗口 / 重建的 Device 首次
-        // 渲染时页已非 dirty（字形命中缓存未重新光栅），但本设备尚无纹理 → 必传。
         if (page.dirty || !device.HasGlyphPage(page.id)) {
             device.UploadGlyphPage(page.id, page.w, page.h, page.bits.data());
             page.dirty = false;
         }
     }
+}
 
-    // 图像纹理同步：收集期（Svg 按显示尺寸 / DPI 重光栅）可能产生新纹理或脏像素，
-    // 与字形页一样在收集之后、Render 之前上传；控件已释放的纹理在此回收。
+// 图像纹理仓库 → Device（脏纹理上传 + 已释放纹理的 GPU 资源回收）。
+void App::SyncTextures(graphics::Device& device) {
     graphics::TextureStore::Instance().Sync(device);
-
-    device.Render(list.Units().data(), static_cast<uint32_t>(list.Units().size()), native.Scale());
-    device.Present();
 }
 
 }  // namespace dui

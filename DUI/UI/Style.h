@@ -96,6 +96,12 @@ enum class Prop : uint16_t {
     //   BackgroundGradient 只作名义声明 / 失效标志（Paint 类）；实体是变长 stops，
     //   存 Style 内（见 FindGradient）。与 BackgroundColor 互斥，后设者胜。
     BackgroundGradient,
+    // 文本软换行（追加在表尾，不重排已有属性 ID）：
+    //   NoWrap u = 1 禁软换行 / 0 按可用宽折行（非继承；CSS white-space:nowrap 子集）。
+    //   仅多行编辑（TextArea）有意义：显式 \n 两种模式都照常分行；设 1 后行不再被
+    //   可用宽折断，编辑框随最长行长宽 —— 与"不写 Width 的 autoSize 多行编辑框 +
+    //   提交态按同一文本自行渲染"的所见即所得配套。单行 TextBox 本就不折行。
+    NoWrap,
 };
 
 // 状态位（03-Style §6.2 已定全集）；disabled/selected 等写入方见文档
@@ -340,6 +346,10 @@ public:
     // 文本选择（CSS user-select 子集；M5.63）：true = 允许用户拖选本元素文本并复制；
     // 默认 false（不允许选择）。仅 dui::Text 有效（非继承）。
     Style& UserSelect(bool on);
+    // 文本不软换行（CSS white-space:nowrap 子集；非继承）：显式 \n 照常分行，
+    // 行不再按可用宽折断。仅多行编辑（TextArea）有意义 —— 配合"不写 Width 的
+    // 自动尺寸"，编辑框随最长行长宽；单行 TextBox 本就不折行，此属性无效果。
+    Style& NoWrap(bool on);
     // 指针形态（鼠标光标；语义同 CSS 的 cursor）
     // 生效范围 = 指针位于该元素上时；命中链就近者胜（未指定则沿链取父级的，
     // 与 CSS 的 cursor 继承同效）。不需要 hover 变体：指针不在元素上时，

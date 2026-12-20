@@ -260,6 +260,11 @@ uint32_t Image::PixelHeight() const noexcept {
     return t != nullptr ? t->height : 0;
 }
 
+uint32_t Image::TextureId() const noexcept {
+    const graphics::ImageTexture* t = AsTexture(tex_);
+    return t != nullptr ? t->id : 0u;
+}
+
 Vec2 Image::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) const {
     (void)contentAvail;   // 图像尺寸由自身像素决定，不受可用空间约束
     const graphics::ImageTexture* t = AsTexture(tex_);

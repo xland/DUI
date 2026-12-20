@@ -134,8 +134,13 @@ void OnPaint(dui::graphics::Painter& p, const StyleContext& ctx, float scale) ov
 | 椭圆填充     | `FillEllipse(center, rxDip, ryDip, Color, scale)`                             |
 | 椭圆描边     | `StrokeEllipse(center, rxDip, ryDip, widthDip, Color, scale)`                 |
 | 线段         | `StrokeLine(p0, p1, Color, widthDip, scale)`                                  |
+| 三角形填充   | `FillTriangle(p0, p1, p2, Color, scale)`                                     |
+| 三角形描边   | `StrokeTriangle(p0, p1, p2, Color, widthDip, scale)`                         |
+| 多边形填充   | `FillPolygon(pts, count, Color, scale)` —— 3..8 顶点，支持非凸               |
+| 多边形描边   | `StrokePolygon(pts, count, Color, widthDip, scale)`                          |
 | 阴影         | `ShadowRoundRect(Rect, radiusDip \| CornerRadii, blurDip, Color, scale)`      |
-| 图像         | `AddImageQuad(textureId, Rect, Color, scale)` —— 业务层拿不到纹理 id          |
+| 图像         | `AddImageQuad(textureId, Rect, Color, scale, srcUvRect, capsuleMask)` —— 业务层拿不到纹理 id |
+| 马赛克       | `AddMosaicQuad(textureId, Rect, srcUvRect, blockU, blockV, Color, scale, capsuleMask)` |
 | 字形         | `AddGlyphQuad(page, x, y, w, h, u0, v0, u1, v1, Color)` —— 业务层不建议直接用 |
 
 统一约定：
@@ -147,6 +152,7 @@ void OnPaint(dui::graphics::Painter& p, const StyleContext& ctx, float scale) ov
 - **累计不透明度自动生效**：所有带色指令都会再乘上 Painter 的累计不透明度（= 元素自身与祖先链 `Opacity` 的乘积）。父元素淡出时自绘内容跟着一起淡 —— **不需要自己乘 `Prop::Opacity`**。
 - 圆角半径传 0 就是直角矩形，不必额外分支。
 - `StrokeLine` 的端点是**圆头**，不是平头。
+- **胶囊遮罩**（`CapsuleMask{a, b, r}`）：把绘制限制在"线段 a→b + 半径 r"的范围内（圆头粗线）。`a`/`b` 是绝对 DIP，`r` 是半径 DIP，`r <= 0` 表示无遮罩。图像批与马赛克批都支持 —— 画自由涂抹笔画（橡皮擦 / 马赛克）时逐段发一个四边形 + 胶囊遮罩即可，段与段的圆头自然衔接成圆角折线。
 
 ### 3.3 背景 / 边框不用自己画
 

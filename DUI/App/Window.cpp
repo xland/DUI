@@ -4,6 +4,7 @@
 
 #include "App/Window.h"
 
+#include "App/App.h"      // RenderToBitmap → App::RenderOffscreen（App 持有该窗口的 Device）
 #include "App/NativeWindow.h"
 
 namespace dui {
@@ -101,6 +102,20 @@ void Window::Resize(float wDip, float hDip) {
 }
 void Window::Center() {
     if (auto* n = static_cast<NativeWindow*>(native_)) n->CenterOnScreen();
+}
+
+// 离屏渲染：把 collect 搭出的场景渲染到 w×h 的离屏 RT 并读回。
+// 实现委托给 App（它持有该窗口的 Device 与资源同步）。
+bool Window::RenderToBitmap(uint32_t w, uint32_t h,
+                            const std::function<void(graphics::Painter&)>& collect,
+                            Bitmap& out) {
+    if (app_ == nullptr) return false;
+    return app_->RenderOffscreen(*this, w, h, collect, out);
+}
+
+bool Window::EnablePaintProgram(graphics::ProgramId id, bool prewarm, String& error) {
+    if (app_ == nullptr) return false;
+    return app_->EnablePaintProgram(*this, id, prewarm, error);
 }
 
 void Window::SetTopmost(bool on) {

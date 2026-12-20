@@ -42,8 +42,25 @@ public:
     Painter& GetPainter() noexcept { return painter_; }
     // 清屏 + 按指令顺序发射顶点并提交（scale 用于 DIP → 物理像素换算）
     void Render(const DrawUnit* units, uint32_t unitCount, float scale);
+    // 离屏渲染：把绘制单元渲染到 w×h 的离屏 RT 并读回 BGRA8。
+    // 走的是与窗口渲染**同一条管线**（收集 → 发射 → 提交），只是目标换成离屏
+    // 纹理；读回后逐行翻转（D3D 纹理底向上 → 业务约定顶向下）并反预乘，
+    // 输出 stride = w*4 的 straight alpha 像素。
+    bool RenderToTexture(const DrawUnit* units, uint32_t unitCount, float scale,
+                          uint32_t w, uint32_t h, std::vector<uint8_t>& outBgra);
     // 全时立即提交（ADR-013，2026-11 修订）：不等 vblank，主循环不阻塞在 VSync 上。
     void Present();
+
+    // 运行时绘制程序：按 ProgramId 懒编译/缓存 VS/PS/layout/sampler；未启用的
+    // program 不编译、对应指令直接跳过。prewarm=true 时 Enable 阶段即编译。
+    bool EnablePaintProgram(ProgramId id, bool prewarm, String& error);
+    bool HasPaintProgram(ProgramId id) const noexcept {
+        return id < kMaxPaintPrograms && (enabledPrograms_ & (uint64_t{1} << id)) != 0;
+    }
+    // 首次使用时懒初始化（失败记忆，不每帧重试）；绑定在提交期调用。
+    bool EnsurePaintProgram(ProgramId id, String& error);
+    void BindPaintProgram(ProgramId id);
+    const String& LastError() const noexcept { return lastError_; }
 
     // 字形图集页（R8）：创建或全量更新；页被 LRU 整页释放后调 Release
     void UploadGlyphPage(uint32_t id, uint32_t w, uint32_t h, const uint8_t* bits);
@@ -67,6 +84,12 @@ private:
     void EnsureVertexBuffer(uint32_t vertexCount);
     ID3D11ShaderResourceView* FindGlyphSrv(uint32_t id);
     ID3D11ShaderResourceView* FindImageSrv(uint32_t id);
+    // 发射 + 提交到指定渲染目标（窗口路径与离屏路径共用同一份代码）
+    bool RenderToTarget(const DrawUnit* units, uint32_t unitCount, float scale,
+                         ID3D11RenderTargetView* rtv, float rtW, float rtH, float clearAlpha);
+    // 离屏 RT + staging（按尺寸缓存复用；尺寸变了才重建）
+    bool EnsureOffscreen(uint32_t w, uint32_t h);
+    void ReleaseOffscreen();
 
     ID3D11Device*           dev_ = nullptr;
     ID3D11DeviceContext*    ctx_ = nullptr;
@@ -95,9 +118,6 @@ private:
     ID3D11VertexShader*     vsS_ = nullptr;
     ID3D11PixelShader*      psS_ = nullptr;
     ID3D11InputLayout*      layoutS_ = nullptr;
-    // 图像管线（彩色纹理采样批；顶点格式同字形批，复用 vsG_/layoutG_）
-    ID3D11PixelShader*      psI_ = nullptr;
-    ID3D11SamplerState*     samplerI_ = nullptr;   // 线性采样（图像缩放需平滑）
     // 渐变管线（LUT 采样 + 圆角矩形 SDF 裁形）：独立顶点格式 GradientVertex。
     // 三个 sampler 对应 spread：CLAMP=Pad / WRAP=Repeat / MIRROR=Reflect。
     ID3D11VertexShader*     vsGrad_ = nullptr;
@@ -116,6 +136,23 @@ private:
     };
     std::vector<GlyphPageTex> pages_;
     std::vector<ImageTex> images_;
+    // 运行时绘制程序：每 Device 一份 GPU 对象缓存 + 启用位（ProgramId 直接当下标）
+    struct ProgramSlot {
+        ID3D11VertexShader* vs = nullptr;
+        ID3D11PixelShader* ps = nullptr;
+        ID3D11InputLayout* layout = nullptr;
+        ID3D11SamplerState* sampler = nullptr;
+        bool ready = false;
+        bool failed = false;
+    };
+    ProgramSlot programs_[kMaxPaintPrograms];
+    uint64_t enabledPrograms_ = 0;
+    String lastError_;
+    // 离屏渲染（导出 / 离屏合成）：RT + staging，按尺寸缓存复用
+    ID3D11Texture2D*         offscreenTex_ = nullptr;
+    ID3D11RenderTargetView*  offscreenRtv_ = nullptr;
+    ID3D11Texture2D*         offscreenStaging_ = nullptr;
+    uint32_t offscreenW_ = 0, offscreenH_ = 0;
     // 发射期缓冲：段描述符 + 单元段范围前缀（单元 i 的段为 [first[i], first[i+1])）
     std::vector<EmittedSegment> segments_;
     std::vector<uint32_t> unitFirstSeg_;
@@ -123,6 +160,8 @@ private:
     bool     transparent_ = false;
     float    width_ = 0.f;
     float    height_ = 0.f;
+    // PerFrame 常量（g_rtSize）里已写入的目标尺寸：与当前渲染目标一致时才无需刷新。
+    float    cbW_ = 0.f, cbH_ = 0.f;
     Painter  painter_;
 };
 

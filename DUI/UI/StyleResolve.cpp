@@ -169,6 +169,7 @@ StyleValue BuiltinDefault(Prop p) {
     // 两态布尔（u = 1 开启 / 0 关闭）：default 分支的 0 恰是"关闭"，语义正确，显式写出以固化约定
     case Prop::Italic:         return MakeU(p, 0u);   // 0 = 常规（不斜体）
     case Prop::FlexWrap:       return MakeU(p, 0u);   // 0 = 不换行
+    case Prop::NoWrap:         return MakeU(p, 0u);   // 0 = 按可用宽软折行
     default:
         return MakeU(p, 0);   // Flex / 透明 / 0 尺寸
     }
@@ -399,6 +400,7 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::ColumnGap:
     case Prop::FlexBasis:
     case Prop::Visible:
+    case Prop::NoWrap:         // 改多行排版的换行宽 → 重新 Measure
     // 定位：改布局盒，需重新 Measure/Arrange
     case Prop::Position:
     case Prop::Left:

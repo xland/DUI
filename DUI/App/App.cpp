@@ -111,6 +111,77 @@ bool App::AddWindow(Window& window) {
     return true;
 }
 
+bool App::EnablePaintProgram(Window& window, graphics::ProgramId id,
+                             bool prewarm, String& error) {
+    for (const auto& rec : windows_) {
+        if (rec->window != &window) continue;
+        const bool ok = rec->device->EnablePaintProgram(id, prewarm, error);
+        if (!ok) lastError_ = error;
+        return ok;
+    }
+    error = L"window not registered";
+    lastError_ = error;
+    return false;
+}
+
+// 离屏渲染：取该窗口的 Device → 跑 collect → 同步资源 → 渲染到离屏 RT → 读回。
+// 与窗口渲染共用同一条管线（收集 → 发射 → 提交），只是目标换成离屏纹理。
+bool App::RenderOffscreen(Window& window, uint32_t w, uint32_t h,
+                           const std::function<void(graphics::Painter&)>& collect,
+                           Bitmap& out) {
+    if (w == 0 || h == 0 || !collect) return false;
+    graphics::Device* device = nullptr;
+    for (const auto& rec : windows_) {
+        if (rec->window == &window) { device = rec->device.get(); break; }
+    }
+    if (device == nullptr) return false;
+
+    // 收集：一个绘制单元 = 一个 Painter + 整幅裁剪矩形。
+    graphics::Painter painter;
+    painter.Reset();
+    collect(painter);
+
+    // 资源同步：collect 里可能光栅化新字形（文本 / 标号），图集页要重新上传；
+    // 图像纹理同理。离屏渲染发生在帧之外，这两件事必须在这里补上
+    // （否则新窗口首帧导出得到的是没有文字的空图）。
+    SyncGlyphPages(*device);
+    SyncTextures(*device);
+
+    graphics::DrawUnit unit{ &painter, Rect{ 0.f, 0.f, float(w), float(h) }, {} };
+    std::vector<uint8_t> pixels;
+    // scale = 1：离屏目标按**物理像素** 1:1（导出恒为选区图像像素）。
+    if (!device->RenderToTexture(&unit, 1, 1.f, w, h, pixels)) return false;
+    out.width = w;
+    out.height = h;
+    out.pixels = std::move(pixels);
+    return true;
+}
+
+// 整树离屏渲染：查该窗口的 Device（收集管线在 Frame.cpp，那里有收集器类型），
+// 然后跑真实的 布局 → 收集 → 离屏光栅。见 App.h 上同名注释。
+bool App::RenderTreeOffscreen(Window& window, uint32_t w, uint32_t h, Bitmap& out,
+                              float scaleOverride) {
+    if (w == 0 || h == 0) return false;
+    for (const auto& rec : windows_) {
+        if (rec->window == &window) {
+            return CollectAndRenderTree(window, *rec->device, w, h, out, scaleOverride);
+        }
+    }
+    return false;
+}
+
+// 渲染一帧（测试钩子）：与 Run 主循环同一帧路径，直接驱动真实呈现。
+// 见 App.h 上同名注释。
+bool App::RenderOneFrame(Window& window) {
+    for (const auto& rec : windows_) {
+        if (rec->window != &window || rec->closed) continue;
+        if (rec->native->IsMinimized() || !rec->native->IsVisible()) return false;
+        RenderFrame(*rec->window, *rec->native, *rec->device);
+        return true;
+    }
+    return false;
+}
+
 bool App::OnWindowDestroyed(WindowHostAdapter* host) {
     // 只标记，不在消息派发中途 erase —— 此刻正在 host 的回调栈里，
     // 直接析构宿主会 use-after-free；记录留到 Run 循环下一轮开头清理。

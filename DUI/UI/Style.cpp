@@ -146,6 +146,7 @@ Style& Style::Overflow(dui::Overflow v)       { return SetU(Prop::Overflow, stat
 Style& Style::SelectionColor(dui::Color c)   { return SetU(Prop::SelectionColor, c); }
 Style& Style::CaretColor(dui::Color c)       { return SetU(Prop::CaretColor, c); }
 Style& Style::UserSelect(bool on)            { return SetU(Prop::UserSelect, on ? 1u : 0u); }
+Style& Style::NoWrap(bool on)                { return SetU(Prop::NoWrap, on ? 1u : 0u); }
 Style& Style::Cursor(dui::Cursor v)          { return SetU(Prop::Cursor, static_cast<uint32_t>(v)); }
 Style& Style::Gap(float dip)                  { return SetF(Prop::Gap, dip); }
 Style& Style::RowGap(float dip)               { return SetF(Prop::RowGap, dip); }

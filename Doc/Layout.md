@@ -79,7 +79,7 @@ dui::Panel* demo = cell->AddChild<dui::Panel>(dui::Style()
 
 > **面板里的文字不会自动垂直居中**：`Column` 容器的主轴是垂直方向，默认 `Start` 就是"从上往下贴"，文字排在内容盒顶部；`AlignItems` 只管交叉轴（水平方向）。要垂直居中得显式写 `JustifyContent(dui::Justify::Center)`。
 >
-> 另外要给内容盒留够高度：内容盒高 = `Height` − 上下 `Padding`（`BorderBox` 时再减上下 `BorderWidth`），而**文字的实际行高比 `FontSize` 大不少**（默认 `LineHeight = 1.2`，配上雅黑的行距系数，实际 ≈ `FontSize × 1.58`：13 DIP → **20.6 DIP**，14 DIP → **22.2 DIP**）。内容盒比行高还矮时 `Center` 仍会把文字**居中**，但文字会溢出内容盒（上下各溢出一点）—— 想让文字稳稳待在盒子里，就把内容盒留够一行行高（如 14 DIP 文字配 `Height 48 + Padding 10` → 内容盒 28 DIP > 22.2 DIP）。
+> 另外要给内容盒留够高度：内容盒高 = `Height` − 上下 `BorderWidth` − 上下 `Padding`，而**文字的实际行高比 `FontSize` 大不少**（默认 `LineHeight = 1.2`，配上雅黑的行距系数，实际 ≈ `FontSize × 1.58`：13 DIP → **20.6 DIP**，14 DIP → **22.2 DIP**）。内容盒比行高还矮时 `Center` 仍会把文字**居中**，但文字会溢出内容盒（上下各溢出一点）—— 想让文字稳稳待在盒子里，就把内容盒留够一行行高（如 14 DIP 文字配 `Height 48 + Padding 10` → 内容盒 28 DIP > 22.2 DIP）。
 
 > **居中按"墨迹"算，不是按"行盒"算**：行盒上下留白不对称，按行盒居中时文字视觉偏下 1~2 DIP。框架在**居中排布**（主轴 `justify-content: center` 或交叉轴 `align-items: center`）时按墨迹中心落位，单行文本肉眼看到的是真居中。多行文本没有整段墨迹数据，回退按**首行行盒中心**补偿，居中时仍会产生与首行行高差对应的偏移；只有 `Start` / `End` 对齐完全不补偿（保持基线语义）。
 
@@ -137,7 +137,7 @@ row->AddChild<dui::Text>(L"28 号", dui::Style().FontSize(28.f));
 
 ### 3.1 `Width` / `Height` 与 `Min*` / `Max*`
 
-`Width` / `Height` 是**元素盒**尺寸（含内边距；`BorderBox` 时含边框），直接覆盖内容自然尺寸。
+`Width` / `Height` 是**元素盒**尺寸（恒含边框与内边距），直接覆盖内容自然尺寸。
 
 `MinWidth` / `MaxWidth` / `MinHeight` / `MaxHeight` 在测量末尾做夹紧：
 
@@ -522,7 +522,7 @@ box->AddChild<dui::Text>(L"很长很长的一段文字……", dui::Style().Font
 
 | 场景                                 | 做法                                                                                    |
 | ------------------------------------ | --------------------------------------------------------------------------------------- |
-| 内容可能变长（日志、状态栏、列表项） | 父容器加 `Overflow::Hidden`（裁到元素盒 = padding box）；或干脆不定高，让内容把容器撑开 |
+| 内容可能变长（日志、状态栏、列表项） | 父容器加 `Overflow::Hidden`（裁到 padding box = 元素盒内缩边框，圆角容器按内缘圆角裁剪）；或干脆不定高，让内容把容器撑开 |
 | 单行放不下、想要"…"                  | 文本 `TextOverflow::Ellipsis`（继承属性，单行截断加省略号）                             |
 | 内容确实要能滚                       | 放进 `dui::Scroller`（见 §7.2）                                                         |
 

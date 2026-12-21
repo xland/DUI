@@ -13,7 +13,7 @@
 | R3 | 弹性布局 | 主轴/交叉轴对齐、`grow` / `shrink` / `basis`、换行、`gap` |
 | R4 | 网格 | 定义轨道（固定/比例/自动），子项占格、可跨行跨列 |
 | R5 | 绝对定位 | 脱离文档流，相对最近定位祖先（无则根）定位 |
-| R6 | 盒模型 | `content + padding + border + margin`，可切 `box-sizing` |
+| R6 | 盒模型 | `content + padding + border + margin`，固定 BorderBox-only（无 `box-sizing`） |
 | R7 | 尺寸表达 | `auto` / 固定 / 百分比 / `min`·`max` 约束 |
 | R8 | 溢出与滚动 | 内容超出容器可隐藏或滚动 |
 | R9 | 只付必要代价 | 改布局属性才触发布局，改颜色不重排（与 [03-Style.md](./03-Style.md) R7 一致） |
@@ -69,7 +69,7 @@ display: Flex; flexDirection: Column; alignItems: Stretch   ← 默认值
 └─────────────────────────────────────┘
 ```
 
-- `width` / `height` 指哪一盒由 `boxSizing` 决定（M5.58 落地，两个取值）：**默认 `PaddingBox`** —— `width` / `height` = **含内边距的元素盒宽**（与 CSS 默认 `content-box` 不同：框架的宽度一贯含内边距，写界面更直觉）；此时边框是**内描边**，画在盒内缘但**不占布局空间**（与内容重叠，这是框架的既有语义，默认行为零变化）。切到 **`BorderBox`** 则边框**占盒内空间**：内容区 = 盒 − 内边距 − 边框（等价 CSS `box-sizing: border-box` 的效果）。
+- `width` / `height` 恒指 **BorderBox 元素盒**：宽高含边框与内边距，内容区 = 盒 − 边框 − 内边距。`BoxSizing` 属性与 `dui::BoxSizing` 枚举已删除；边框始终占布局空间，不再覆盖子元素与文本。
 - `padding` / `borderWidth` / `margin` 为 `Thickness`（四边可独立）。边框**绘制**细节（分边宽度、虚线 / 点线）见 [15-Properties.md](./15-Properties.md) §4.3。
 - `cornerRadius`（[03-Style.md](./03-Style.md)）只影响绘制裁剪，不影响布局矩形。
 - **`margin` 运行时已落地（M5.22）**：`Style::Margin(float)` / `Margin(Thickness)` 声明四边外边距（左/上/右/下，DIP，默认 0）。`width` / `height` / `minWidth` / `maxWidth` 仍指元素盒；Measure 结果为**外边距盒**（元素盒 + margin），父布局的聚合、grow/shrink、Grid 轨道、Wrap 装箱与滚动容器 `extent` 都按它计算，Arrange 再从槽位收缩出 `Bounds()`。因此 margin 区域不画背景、也不响应命中；相邻 margin 直接叠加、不塌陷（§7-1）。
@@ -252,7 +252,7 @@ struct Constraints { float minW, maxW, minH, maxH; };   // 传给子树的可用
 | 5 | 容器布局不处理 inline 流 | 内联混排归 文字排版层（§4.4） |
 | 6 | 父尺寸 `auto` 时百分比解析为 `auto` | 与 CSS 主流行为一致，显式列出避免歧义 |
 | 7 | 单遍约束近似，不做完整 intrinsic sizing 多遍求解 | 换取实现复杂度大幅下降（"不追求通用"原则）；**有意取舍，不追求与浏览器逐项一致** |
-| 8 | `box-sizing` 默认 `BorderBox` | 业界实践，写界面更直觉 |
+| 8 | 盒模型固定 `BorderBox-only`，不提供 `box-sizing` 切换 | 设计稿的宽高都是外框尺寸；边框盖住内容的问题由布局根治，而不是靠调用方记得切开关 |
 | 9 | transform / `contain` 祖先**不**成为 `Absolute` / `Fixed` 的 containing block | 项目无 `contain` 属性；transform 是 Paint 级顶点变换（不改 `Bounds`、不重排、scissor 轴对齐），引入旋转后的布局基准会造成语义撕裂。`Fixed` 保留"永远钉在窗口"的直觉，跨层 Absolute 也不受中间 transform 祖先的变换影响（§4.3） |
 | 10 | 不做 stacking context：`zIndex` 只排同一 CB 内的 `Absolute`，负值也不沉到流内之下 | 保持"脱离流统一后画"的简单层叠模型，避免为 zIndex 引入层树与逐层排序（§4.3） |
 
@@ -273,7 +273,7 @@ struct Constraints { float minW, maxW, minH, maxH; };   // 传给子树的可用
 | `flexBasis` | Length | 默认未设（未设则按 `width`/`height` 与内容自然尺寸）；按元素盒语义 |
 | `gap` / `rowGap` / `columnGap` | Length | 默认 0；后两者未设则各自回落 `gap` |
 | `margin` | Thickness | 四边外边距；外边距盒参与占位、不塌陷（§3/§7-1），运行时已落地 |
-| `boxSizing` | Enum | BorderBox（默认）/ ContentBox |
+| `borderWidth` | Thickness | 四边边框宽度；恒占盒内空间，Layout + Paint 失效 |
 | `position` | Enum | Static（默认）/ Relative / Absolute / Fixed（运行时已实现） |
 | `left` / `top` / `right` / `bottom` | Float（DIP） | 未设 = Auto；仅定位元素生效，Static 忽略 |
 | `zIndex` | Int | 默认 0；仅同一 CB 内的 `Absolute` 生效，按值升序（同值按树序），Fixed / 流内忽略（§4.3） |

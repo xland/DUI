@@ -73,14 +73,14 @@ card->Animate(dui::CornerRadius, dui::CornerRadii{8.f, 8.f, 0.f, 0.f},
 | `dui::Padding` | `dui::Thickness` | `Prop::Padding` | 四通道分别线性插值（`kFlagLayout`，每帧重排） |
 | `dui::Margin` | `dui::Thickness` | `Prop::Margin` | 同上 |
 | `dui::CornerRadius` | `dui::CornerRadii` | `Prop::CornerRadius` | 四通道分别线性插值（`kFlagPaint`，只重绘） |
-| `dui::BorderWidth` | `dui::Thickness` | `Prop::BorderWidth` | 四通道分别线性插值（`kFlagPaint`，只重绘；边框是内描边、不占盒） |
+| `dui::BorderWidth` | `dui::Thickness` | `Prop::BorderWidth` | 四通道分别线性插值（`kFlagLayout \| kFlagPaint`；边框占盒内空间，每帧重排并重绘） |
 
 - `Color` 约定 `0xAARRGGBB`（[Core/Core.h](../DUI/Core/Core.h)），逐通道在 sRGB/gamma 空间插值，与 ADR-013 的混合空间一致。
 - 前四个 transform 标签与 `Opacity` 一样是 `kFlagPaint`：动画每帧只重收集顶点，不重排；`Bounds()` 与布局结果不变（[10-Rendering.md](./10-Rendering.md) §6.4）。
 - `Width` / `Height` 是布局尺寸对照，`Left` / `Top` 是定位偏移对照（仅 `Relative` / `Absolute` / `Fixed` 生效，`Static` 忽略，见 04-Layout §4.3）：级联层 1 的值会被 `Layout.cpp` 读到，但每帧 `kFlagLayout` 全量重排、兄弟元素跟着回流，不宜用于高频动画；轻量位移动画用 `dui::TranslationX`（`kFlagPaint`）。
 - 文本、枚举、字体族类属性**不开放**：它们每帧重排版，或没有自然的插值定义。
 - **多通道值（Thickness 四边 / 四角圆角）已开放**：四通道各自线性插值，**共用同一条时间轴与缓动**（CSS `transition` 的"同一属性一条时间轴"语义 —— 四边一起动，不做逐边错峰）。存储口径与样式声明一致：Thickness `f = left` / `extra = top/right/bottom`，CornerRadii `f = 左上` / `extra = 右上/右下/左下`。
-- `padding` / `margin` 是 `kFlagLayout` → 补间期间**每帧重排整棵子树**（与 `Width` / `Height` 同代价，树大时可能掉帧）；`cornerRadius` 是 `kFlagPaint` → 只重绘。
+- `padding` / `margin` 是 `kFlagLayout`，`borderWidth` 是 `kFlagLayout | kFlagPaint` → 补间期间**每帧重排整棵子树**（与 `Width` / `Height` 同代价，树大时可能掉帧；BorderWidth 还要重画边框）；`cornerRadius` 是 `kFlagPaint` → 只重绘。
 - 同一属性只有一条动画槽：不能"padding 左边补间、右边单独补间"。
 - 第二参数是 `std::type_identity_t<T>`，只从标签推导 `T`，目标值允许隐式转换（如整数字面量传给 `Color` 标签）。
 

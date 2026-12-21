@@ -35,7 +35,7 @@ graphics::TextureStore::Register()   ← CPU 侧像素存这里（shared_ptr 句
 Device::UploadImage()  →  ID3D11Texture2D（B8G8R8A8_UNORM）+ SRV
    │
    ▼
-Painter::AddImageQuad()  →  图像批（顶点格式同字形批，PS 换成彩色纹理采样）
+Painter::AddImageQuad()  →  图像批（独立顶点格式 ImageVertex，PS 换成彩色纹理采样）
 ```
 
 - **UI 层不碰 D3D**：控件只持有 `std::shared_ptr<void>`（指向 `graphics::ImageTexture`，公共头不引入 windows.h —— 与 `TextBox::para_` 的 pimpl 模式一致）。
@@ -51,10 +51,11 @@ WIC 的 import lib 在 SDK 里叫 **`windowscodecs.lib`**（没有 `wincodec.lib
 
 ## 3. 绘制批
 
-- 顶点格式与字形批相同（`pos + uv + color`，20 B/顶点）→ **复用 `vsG_` / `layoutG_`**，只新增图像 PS（`kPSI`：采样彩色纹理 × 颜色 → 预乘输出，ADR-013）。
+- 顶点格式**独立于字形批**（`ImageVertex`：pos + uv + 局部坐标 + 胶囊遮罩 + color，48 B/顶点）→ 自有 `vsI_` / `layoutI_` / `psI_`（`kPSI`：采样彩色纹理 × 颜色 → 预乘输出，ADR-013）。
 - 采样器：字形用 POINT（1:1 像素对齐），图像用 **LINEAR**（图像常被缩放绘制）。
 - 发射期段合并键含 `resource`（纹理 id），跨纹理自然断段并切换 SRV —— 与字形按图集页分组同构（不再需要 `ImageGroup`）。
-- 图像是四类 `PaintOp` 之一，按收集顺序发射与提交，不再固定排在形状批之后。
+- 图像是七类 `PaintOp` 之一（Rect / Glyph / Shape / Image / Gradient / Mosaic / Poly），按收集顺序发射与提交，不再固定排在形状批之后。
+- **遮罩**：图像批支持**胶囊遮罩**（线段 + 半径 → 圆头粗线），用于橡皮擦 / 马赛克的自由涂抹笔画；原先的椭圆遮罩已被胶囊遮罩取代。
 
 ### 3.1 z 序
 

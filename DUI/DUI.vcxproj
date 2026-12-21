@@ -161,6 +161,7 @@
     <ClCompile Include="Graphics\SvgRaster.cpp" />
     <ClCompile Include="Graphics\GlyphAtlas.cpp" />
     <ClCompile Include="Graphics\TextEngine.cpp" />
+    <ClCompile Include="Graphics\TextDraw.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

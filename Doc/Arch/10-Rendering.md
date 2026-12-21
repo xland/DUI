@@ -133,13 +133,13 @@
 - **发射期**（`Device::Render`）：一遍流式遍历指令，按 `op` 展开成 4 顶点写入动态 VB。顶点按**段顺序线性排布**；段 = 连续同 `op`（着色器 / 顶点格式）+ 同 `resource`（图集页 / 纹理）的指令，且**不得跨绘制单元**（scissor 是单元级），单段 quad 数受静态 IB 容量 `kMaxQuads` 限制。
 - **提交**：静态 IB 是 0-based 局部 quad 索引（`q*4` 起 6 个索引）。每段把 VB 绑到自身字节起点 → `StartIndexLocation = 0`、`BaseVertexLocation = 0`，`DrawIndexed(quadCount*6, 0, 0)`；跨段只切 layout / stride / shader / SRV（相同则缓存跳过）。**不再有负 `BaseVertexLocation` 与跨单元 `quadBase`**。
 - **严格 z 序**：段顺序 = 指令顺序 = 绘制顺序，故单元内严格 painter's algorithm —— 后画的图元无论属于哪一类，都完整遮盖先画者的全部内容（含文字）。半透明按序混合，不引入 depth buffer。跨单元顺序仍由单元顺序决定（scissor / 滚动原点 / 窗口级 Fixed 层仍是单元边界）。
-- 顶点格式：`Vertex` 44 B（四角圆角半径各占一个 float）、`GlyphVertex` 20 B（字形与图像共用）、`ShapeVertex` 64 B；共用一块动态 VB，容量按最大 64 B/顶点预留，上传量与段划分无关。
+- 顶点格式（每批一套独立格式）：`Vertex` 44 B（四角圆角半径各占一个 float）、`GlyphVertex` 20 B（字形专用，图集采样）、`ShapeVertex` 64 B（SDF 图元）、`ImageVertex` 48 B（彩色纹理 + 胶囊遮罩）、`GradientVertex` 48 B（LUT 采样 + 圆角裁形）、`MosaicVertex` 72 B（块平均色 + 胶囊遮罩）、`PolyVertex` 92 B（通用多边形，最多 8 顶点）；共用一块动态 VB，容量按最大 92 B/顶点预留，上传量与段划分无关。
 - **代价**：Draw Call = O(段数)，段数 ≈ 绘制序列的批切换次数（典型 UI 每个元素「背景 → 文字」交替 → ≈ 2×元素数），与 R3「Draw Call 与元素数解耦」存在张力。P1 已落地的指令级视口剔除在发射期丢掉屏外 / 被裁剪的指令（不生成顶点、不建段），段数只按可见指令计算；不变子树指令缓存与 P2 tile 脏区光栅 / 合成层继续摊薄（§8）。
 - 指标：Draw Call 数、段数、顶点数纳入观测（ADR-015：以指标跟踪回归，不设硬门槛）。
 
 ### 6.2 片元着色
 
-着色器数量刻意压到极少：
+着色器按**批**拆分：每批一套独立顶点格式 + 一对 VS/PS（同格式的图元共用一套）。
 
 | 着色器 | 覆盖 |
 | --- | --- |
@@ -147,6 +147,10 @@
 | SDF 图元 | `Shape`（胶囊线段 / 椭圆 / 圆角矩形，填充与描边；kind 分支求局部空间有符号距离） |
 | 图集采样 | 字形（灰度 AA，DWrite 直出整像素覆盖率）、图标、图片 |
 | 阴影（已落地） | `Shape` kind=3：圆角矩形 SDF + 以元素边界为中心的宽衰减带（box-shadow 子集，无纹理/离屏） |
+| 彩色纹理 + 遮罩 | `Image`：BGRA8 纹理采样（源 uv 可只贴一块）+ 可选**胶囊遮罩**（线段 + 半径 → 圆头粗线，用于橡皮擦 / 马赛克的涂抹笔画）；椭圆遮罩已由胶囊遮罩取代 |
+| 马赛克 | `Mosaic`：源区域按**全局对齐**的块网格分块（块尺寸以 uv 传入），每块取块内 4×4 采样平均色；同样支持胶囊遮罩 |
+| 渐变 | `Gradient`：LUT（1D 色带）采样 + 圆角矩形 SDF 裁形；三种 spread（Pad / Repeat / Reflect）对应三套 sampler 地址模式 |
+| 通用多边形 | `Poly`：最多 8 顶点的填充 / 描边。SDF = 各边线段距离取最小 + 奇偶规则定内外 → **支持非凸多边形**（如截图工具的箭头六边形）；描边沿边界向两侧各偏移半宽 |
 | 后续：模糊 / 任意形状投影 | P1+，drop-shadow 需把内容离屏光栅后按 alpha 模糊 |
 
 像素对齐（[12-Windowing.md](./12-Windowing.md) §7.1-4）在顶点生成阶段完成：描边/分割线类指令的坐标对齐到物理像素网格，文本与大面积填充不做。
@@ -172,10 +176,10 @@ float alpha = 1.0f - smoothstep(-w, w, d);
 
 - `Clip` 栈与元素树的 `overflow` 联动：`Hidden` → `PushClip(RoundedRect)`；`Scroll` → 裁剪 + 内容偏移（不重排，04-Layout §6.1）。
 - 矩形裁剪优先 scissor（零成本），圆角裁剪走片元 SDF；同一批内裁剪状态一致才可合并。
-- **实现形态（M5.6 落地，M5.17 改为有序指令）**：绘制单元 = 一个 `Painter`（指令序列）+ 一个裁剪矩形（物理像素），
+- **实现形态（M5.6 落地，M5.17 改为有序指令）**：绘制单元 = 一个 `Painter`（指令序列）+ 一个裁剪矩形（物理像素）+ 可选圆角裁剪 `ClipShape`（物理像素），
   `Device::Render(const DrawUnit*, uint32_t, float scale)` 按单元顺序提交；每个单元先
-  `RSSetScissorRects` 再按 §6.1 的段顺序逐段 `DrawIndexed`，嵌套裁剪区域取交集。
-  段不得跨单元，故单元边界仍是 scissor / 滚动原点 / 窗口级 Fixed 层的硬边界。
+  `RSSetScissorRects`、再通过 PS `b1` 写入该单元的圆角 SDF 参数，最后按 §6.1 的段顺序逐段 `DrawIndexed`。矩形边界取交集，圆角 SDF 由 `Frame::CombineClipShape` 在收集期处理嵌套。
+  段不得跨单元，故单元边界仍是 scissor / 圆角裁剪 / 滚动原点 / 窗口级 Fixed 层的硬边界。
   - 滚动容器的内容单独成单元：`Painter::SetOrigin(-offsetX, -offsetY, scale)`
     只平移绘制坐标（布局结果不变），裁剪 = 视口 ∩ 外层裁剪；
   - 滚动条画在内容之上的父级单元（不随内容滚动）；
@@ -206,12 +210,23 @@ float alpha = 1.0f - smoothstep(-w, w, d);
 - **SDF 不变**：`Vertex.lx/ly`、`ShapeVertex` 的局部坐标与形状参数、字形 `uv` 全部保持原值。旋转是等距变换，片元在局部空间求出的距离场梯度模长仍为 1 → 圆角 / 描边 / 1px AA 过渡带都不失真；等比缩放只让过渡带变成 `s` px（略糊），这是不做非等比缩放的硬理由。**着色器、顶点格式、输入布局、VB/IB 编排全部未改**。
 - **过渡带必须落在 quad 内**：SDF 的 1px 过渡带跨 `d ∈ (−0.5, +0.5)`，quad 的边界若与形状边界重合，外半侧被光栅化丢掉 → 实际只剩 0.5px 过渡。轴对齐边无感（边界取整到像素网格，外侧像素中心恰在 `d=+0.5` → `cov=0`），**斜边 / 旋转边则会明显呈台阶**。故 Rect 批与 Shape 批的 quad 都**外扩 1 物理像素**（只放大采样范围，SDF 参数不变），坑见 [Pitfalls.md](./Pitfalls.md) §2.12。
 - **命中测试**：`UI/Event.cpp` 沿祖先链逐层施加 `T_e⁻¹`，等价于整体 \(T^{-1}\)；`Scroller` 的滚动条 / 视口 / `+off` 换算都用逆变换后的局部坐标。`Scale → 0` 时矩阵不可逆，该元素视为不可命中。
-- **裁剪**：scissor 天然轴对齐。`BeginClip` 取变换后内容矩形四个角点的 AABB 再与外层裁剪求交；滚动容器视口保持窗口空间矩形、不随容器 transform 旋转。
+- **裁剪**：scissor 天然轴对齐。`BeginClip` 取变换后 padding box 四个角点的 AABB 再与外层裁剪求交；恒等变换时额外写入内层圆角 SDF（`ClipShape`），非恒等变换下圆角退化为矩形 AABB。滚动容器视口保持窗口空间矩形、不随容器 transform 旋转。
 - **边界**：字形按 ADR-006 在离散尺度光栅化，连续 `Scale` 动画下是被线性拉伸的图集位图（放大略糊）；`PointerEvent::pos` 仍是客户区绝对 DIP，旋转的交互文本框光标/选区定位列为后续项；平移不会扩展 `Scroller` 的可滚动范围。**带 transform 的 `Scroller` 且滚动偏移非零时**，内容命中测试仍沿用原有的 `+off` 平移换算（未把滚动纳入变换链），视口 scissor 也保持窗口空间轴对齐，属已知限制。
 
 > 本文 §3 的 `PushLayer/PopLayer`（`opacity<1` / 带 transform 的子树走离屏层）、§6.2 的 `fwidth()` AA 结论、§8 P0 的 `opacity/transform 离屏层` 均为**未落地的早期草案**：当前实现是按需全量光栅 + SDF 固定 1 像素过渡带（见 [Graphics.cpp](../DUI/Graphics/Graphics.cpp) 的着色器注释），transform 走本节的顶点变换、不使用离屏层。
 >
 > `opacity` 同样不走离屏层：M5.67 起由 `Painter` 承载**累计不透明度**（祖先链乘积），所有带色指令在发射时预乘该因子（逐元素预乘，非整组合成）。
+
+### 6.5 离屏渲染与读回（导出，已落地）
+
+除窗口交换链外，框架另有第二条出图路径：**离屏 RT → staging 读回**，供「导出成图片」使用。
+
+- **管线完全共用**：`Device::RenderToTarget(units, count, scale, rtv, rtW, rtH, clearAlpha)` 是唯一的发射 + 提交实现；窗口路径 `Device::Render` 只是它的一层包装（传交换链的 `rtv_` 与当前尺寸），离屏路径 `Device::RenderToTexture` 传离屏 RTV 与目标尺寸。**指令 → 顶点 → 段 → DrawIndexed 一字不差**，故离屏产物与屏幕画面同源。
+- **PerFrame 的 `g_rtSize`** 必须与**当前渲染目标**一致（顶点着色器按它做 NDC 映射）→ `RenderToTarget` 按目标尺寸刷新，尺寸不变才跳过。坑见 [Pitfalls.md](./Pitfalls.md) §2.13。
+- **离屏资源**：`B8G8R8A8_UNORM` 单采样的 RT + `USAGE_STAGING | CPU_ACCESS_READ` 的 staging，**按尺寸缓存复用**（尺寸变了才重建），挂在 `Device` 上（每窗口一份）。
+- **读回**：GPU 纹理不能直接 Map → `CopyResource` 到 staging → `Map(READ)` → 按行拷贝。**D3D11 的纹理内存是顶向下**（第 0 行 = 视口顶部），故**不翻转行序**（坑见 [Pitfalls.md](./Pitfalls.md) §2.14）；输出为 BGRA8 **straight alpha**、顶向下、stride = width*4 —— 与 `TextureStore` 的像素约定一致。混合是预乘的，读回时按行判断 alpha 是否全 255：全不透明直接拷贝，否则该行做反预乘（`rgb = rgb*255/a`，`a == 0` 时置 0）。
+- **公共包装**：`Window::RenderToBitmap(w, h, collect, out)`（`App/Window.h`）。`collect` 回调拿到一个 `Painter` 自行搭场景（业务侧通常画"底图 + 标记"），框架负责：取该窗口的 Device → 跑 collect → **同步字形图集页与图像纹理仓库**（离屏渲染发生在帧之外，collect 里新光栅的字形必须补上传，否则导出是无字的空图）→ 渲染 → 读回。挂在 Window 而非全局单例：钉窗是独立窗口、独立 Device。
+- **典型用法**：截图工具导出 —— 底图一条 `AddImageQuad` + 标记一份 `ShapeRenderer::EmitShapes`（同一份映射，导出恒为选区图像像素 1:1）→ 读回即导出图。**导出与屏幕同源**，不需要在 CPU 上再实现一遍几何。
 
 ---
 

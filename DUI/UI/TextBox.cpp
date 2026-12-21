@@ -329,7 +329,7 @@ float TextBox::BarThickness(bool vertical, bool thumb) const {
 
 Rect TextBox::VerticalTrackRect() const {
     // 贴**元素右缘**（浏览器语义：滚动条在 padding box 外缘）。
-    // 框架的 border 是内描边（画在盒内缘、不占布局空间）→ 轨道 = 元素盒内缩边框宽，
+    // BorderBox-only → 轨道 = 元素盒内缩边框宽，
     // 滚动条贴在边框内侧、不压边框，也不像"贴内容盒右缘"那样隔着一段 padding。
     const Thickness bw = ValueAsThickness(ResolveProperty(this, Prop::BorderWidth));
     const Rect b = Bounds();
@@ -680,9 +680,13 @@ Vec2 TextBox::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) 
         StyleValue wv;
         if (TryResolve(this, Prop::Width, ctx, wv)) {
             const Thickness pad = ResolvedPadding();
-            wrapW = wv.f - pad.left - pad.right;
+            const Thickness bw = ValueAsThickness(ResolveProperty(this, Prop::BorderWidth, ctx));
+            wrapW = wv.f - pad.left - pad.right - bw.left - bw.right;
         } else {
-            wrapW = contentAvail.x;
+            // NoWrap = 禁软折行（显式 \n 照常分行）：行不被可用宽折断，编辑框
+            // 随最长行长宽 —— 与"不写 Width 的 autoSize 多行编辑框"配套。
+            const bool noWrap = ResolveProperty(this, Prop::NoWrap, ctx).u != 0;
+            wrapW = noWrap ? 1e6f : contentAvail.x;
         }
         if (wrapW <= 0.f) wrapW = 1.f;
     }
@@ -708,8 +712,15 @@ Vec2 TextBox::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) 
         size.x = std::max(size.x, kMinBoxWidth);
         size.y = std::max(size.y, ctx.fontSize * ctx.lineHeight);
     } else {
-        size.x = std::max(size.x, kMinAreaWidth);
-        size.y = std::max(size.y, kMinAreaHeight);
+        // 多行最小自然尺寸：样式 MinWidth/MinHeight 优先（覆盖默认下限）——
+        // "起始小框、随输入生长"的 autoSize 编辑框（截图文本工具）用小值起步；
+        // 未设置时保持 200×80 的默认下限，行为不变。
+        float minW = kMinAreaWidth, minH = kMinAreaHeight;
+        StyleValue mv;
+        if (TryResolve(this, Prop::MinWidth, ctx, mv))  minW = mv.f;
+        if (TryResolve(this, Prop::MinHeight, ctx, mv)) minH = mv.f;
+        size.x = std::max(size.x, minW);
+        size.y = std::max(size.y, minH);
     }
     return size;
 }

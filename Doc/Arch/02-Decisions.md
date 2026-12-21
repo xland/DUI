@@ -484,3 +484,29 @@ Doc/Arch/                文档
 - **在 `Element` 上加 `SetAppRegion()` 专用方法绕过样式系统**：破坏"所有外观 / 布局属性统一走 Style"的一致性，且继承链要另写一套。
 
 **落地**：`Style.h` / `Style.cpp`（枚举 + 属性 + 链式方法）、`StyleResolve.cpp`（`IsInherited` + `PropFlagsOf` = `kFlagNone`）、`App/App.h`（`WindowOptions::resizable`）、`App/App.cpp`（`WindowHostAdapter::OnNcHitTest` 调度 + `DefaultNcHitTest` + `ResizeBorderDip`）；示例 `Samples/CustomFrame`（标题栏 `Drag` + 按钮 `NoDrag` + `resizable`，删掉 40 行手写几何）、`Samples/CircleWindow`（根容器 `Drag`，删掉 `OnNcHitTest` 覆写）；文档：`12-Windowing` §6.1/§6.2、`15-Properties` §4.6、`Doc/Window.md` §4。Debug + Release 编译通过。
+
+---
+
+## ADR-030 盒模型固定为 BorderBox-only，并支持圆角内容裁剪（2026-12-18）
+
+**背景**：旧默认盒模型让 `BorderWidth` 成为内描边且不参与布局，子元素从元素盒外缘开始布局；子元素 Hover 背景会画到父边框带上，直接覆盖父边框。`BoxSizing::BorderBox` 虽可缓解，但要求调用方每次记得切换，且“边框是否占盒”成为全局二义性。
+
+**决策**：
+
+| 决策项 | 结论 | 理由 |
+| --- | --- | --- |
+| 盒模型 | 固定 **BorderBox-only**：`Width/Height = border + padding + content`，内容区恒为盒 − 边框 − padding | 设计稿给的是外框尺寸；边框应从布局上避开内容，而不是靠绘制顺序补救 |
+| `BoxSizing` API | 删除 `Prop::BoxSizing`、`dui::BoxSizing`、`Style::BoxSizing()` 与全部运行时分支；**不留废弃占位**，接受 `Prop` ID 后续漂移 | 用户明确要求彻底移除；当前版本无属性持久化 / 跨模块 ABI 依赖 |
+| `BorderWidth` 失效 | 从 Paint 改为 `Layout + Paint`；动画仍开放但每帧重排 | 边框宽度改变内容盒、子元素位置、文本折行、滚动视口，同时改变边框绘制 |
+| 绝对定位基准 | `Absolute` 相对最近定位祖先的 **padding box**；`Fixed` 仍相对窗口 | 与 CSS 直觉一致，避免 `Left=0/Top=0` 的绝对子元素压在父边框上 |
+| 溢出裁剪 | `Overflow::Hidden/Scroll` 裁到 padding box；有 `CornerRadius` 时按边框内缘圆角裁剪 | 子元素背景不得覆盖父边框，也不得从圆角四角漏出 |
+| 圆角裁剪实现 | 绘制单元增加 per-unit 圆角 SDF（PS `cbuffer b1`），所有像素着色器统一乘覆盖率；scissor 仍负责轴对齐边界 | 不引入离屏纹理 / 合成层；保持有序显示列表与零第三方依赖 |
+| transform 下裁剪 | 非恒等 transform 时圆角 SDF 退化为矩形 AABB scissor | 旋转后的圆角无法用当前 axis-aligned per-unit 常量表达；避免错误形状，保留旧行为 |
+
+**不采用**（曾评估）：
+
+- 在子元素之后再画一遍父边框：只是遮盖结果，不改变子元素真实布局与命中区域。
+- 子元素绘制到离屏纹理再套父圆角：成本、缓存失效与透明度语义复杂度都过高。
+- 保留 `BoxSizing` 双模式：重新引入“调用方记得切开关”的二义性，原始覆盖问题仍会重现。
+
+**落地**：`DUI/UI/Style.h/.cpp`、`StyleResolve.cpp`、`Layout.cpp`、`Element.h`、`Text.cpp`、`TextBox.cpp`、`Scroller.cpp/.h`、`Animation.h`；`DUI/App/Frame.cpp`（padding box 布局裁剪、圆角裁剪形状组合、per-unit 裁剪提交）；`DUI/Graphics/Graphics.h/.cpp`（`ClipShape`、PS `b1` 圆角 SDF、clip constant buffer）；示例 `Samples/DataViewer`、`Samples/DataViewerVirtual`、`Samples/Style` 删除 `BoxSizing` 调用与文案；文档 `Doc/Styles.md`、`Doc/Layout.md`、`Doc/Arch/04-Layout.md`、`Doc/Arch/15-Properties.md`、`Doc/Animation.md`、`Doc/Arch/05-Animation.md`。验证：Debug / Release 全量构建通过（0 error / 0 warning）；视觉回归待执行：边框 Hover 覆盖、圆角裁剪、文本折行、滚动视口与绝对定位。

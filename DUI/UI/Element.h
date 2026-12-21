@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -591,21 +592,55 @@ private:
     bool                       subtreeDirty_ = false;   // 子树有待处理（上溯快速判定）
 };
 
-// 内容盒（= 元素盒去掉内边距；box-sizing: border-box 时再去掉边框宽度）。
-// 框架默认 content-box：边框是**内描边、不占盒** → 只去内边距（现状不变）；
-// border-box：边框占盒内空间 → 内容区 = 盒 − 内边距 − 边框。
-inline Rect ContentRectOf(const Element* e) {
-    const Thickness pad = e->ResolvedPadding();
+// 边框宽量化到整物理像素（布局与绘制共用同一口径）：
+//   npx = round(w * scale)（物理像素），返回 npx / scale 的 DIP 值。
+//   round 对整数平移不变 → "盒边 + 量化宽" 的物理位置 = round(盒边 * scale) + npx：
+//   ① 边框四边等厚（否则每条边各自取整，会出现一条 1px 一条 2px）；
+//   ② 内容盒起点恰好落在边框内缘 → 子项（按钮 hover 背景）压不到边框。
+inline Thickness QuantizeBorderWidth(const Thickness& bw, float scale) {
+    if (scale <= 0.f) return bw;
+    const auto q = [scale](float w) {
+        if (w <= 0.f) return 0.f;
+        return std::round(w * scale) / scale;
+    };
+    return Thickness{q(bw.left), q(bw.top), q(bw.right), q(bw.bottom)};
+}
+
+// 盒模型固定为 BorderBox-only：元素盒 = border + padding + content。
+// padding box = 元素盒内缩四边边框；overflow 裁剪与滚动条都贴这条边界。
+// scale 用于把边框宽量化到整物理像素（与绘制侧同口径）。
+inline Rect PaddingBoxOf(const Element* e, float scale = 1.f) {
+    const Thickness bw = QuantizeBorderWidth(
+        ValueAsThickness(ResolveProperty(e, Prop::BorderWidth)), scale);
     const Rect b = e->Bounds();
-    float bl = 0.f, br = 0.f, bt = 0.f, bb = 0.f;
-    if (ResolveProperty(e, Prop::BoxSizing).u ==
-        static_cast<uint32_t>(dui::BoxSizing::BorderBox)) {
-        const Thickness bw = ValueAsThickness(ResolveProperty(e, Prop::BorderWidth));
-        bl = bw.left; br = bw.right; bt = bw.top; bb = bw.bottom;
-    }
-    const float w = b.w - pad.left - pad.right - bl - br;
-    const float h = b.h - pad.top - pad.bottom - bt - bb;
-    return Rect{b.x + pad.left + bl, b.y + pad.top + bt,
+    const float w = b.w - bw.left - bw.right;
+    const float h = b.h - bw.top - bw.bottom;
+    return Rect{b.x + bw.left, b.y + bw.top,
+                w > 0.f ? w : 0.f, h > 0.f ? h : 0.f};
+}
+
+// padding box 对应的圆角：外圆角减去相邻两边边框宽度（取较小者，避免过裁内容）。
+inline CornerRadii InnerClipRadiiOf(const Element* e) {
+    const CornerRadii r = ValueAsCornerRadii(ResolveProperty(e, Prop::CornerRadius));
+    const Thickness bw = ValueAsThickness(ResolveProperty(e, Prop::BorderWidth));
+    auto shrink = [](float radius, float a, float b) {
+        const float m = a < b ? a : b;
+        const float v = radius - m;
+        return v > 0.f ? v : 0.f;
+    };
+    return CornerRadii{shrink(r.tl, bw.top, bw.left),
+                       shrink(r.tr, bw.top, bw.right),
+                       shrink(r.br, bw.bottom, bw.right),
+                       shrink(r.bl, bw.bottom, bw.left)};
+}
+
+// 内容盒 = padding box 再去掉内边距。
+inline Rect ContentRectOf(const Element* e) {
+    const Rect pb = PaddingBoxOf(e);
+    const Thickness pad = e->ResolvedPadding();
+    const float w = pb.w - pad.left - pad.right;
+    const float h = pb.h - pad.top - pad.bottom;
+    return Rect{pb.x + pad.left, pb.y + pad.top,
                 w > 0.f ? w : 0.f, h > 0.f ? h : 0.f};
 }
 

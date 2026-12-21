@@ -392,7 +392,27 @@ root->SetStyle(dui::Style()
 
 ---
 
-## 7. 已知限制与坑
+## 7. 离屏渲染（导出成图片）
+
+```cpp
+dui::Bitmap bmp;
+if (RenderToBitmap(w, h, [&](dui::graphics::Painter& p) {
+        // p 是本次离屏渲染的绘制器：在这里搭场景
+    }, bmp)) {
+    // bmp.pixels：BGRA8 straight alpha、顶向下、stride = w*4
+}
+```
+
+- **走的是与窗口渲染完全相同的管线**（收集 → 发射 → 提交），只是目标换成离屏纹理 → 读回内存。产物与屏幕画面**同源**，不会出现"屏幕一套、导出另一套"的偏差。
+- `collect` 回调拿到一个 `Painter`，**坐标按物理像素**（DIP 会被 `scale` 换算）。典型场景是"底图 + 矢量标记"导出：底图一条 `AddImageQuad`（整幅贴上），标记用自己那份矢量映射画。
+- 尺寸 `w × h` 是**目标像素尺寸**，与窗口尺寸无关（导出恒为原始图像像素 1:1）。离屏 RT 与 staging 按尺寸缓存复用，尺寸不变不重建。
+- 框架在渲染前会**同步字形图集页与图像纹理仓库**到该窗口的 Device —— `collect` 里若光栅化了新文字（标号 / 文本），字形会自动补上传，不会导出成无字的空图。
+- 输出是 **straight alpha**（混合是预乘的，读回时已反预乘回 straight），与 `dui::graphics::TextureStore` 的像素约定一致。
+- 详见 [Arch/10-Rendering.md](Arch/10-Rendering.md) §6.5。
+
+---
+
+## 8. 已知限制与坑
 
 1. **拖动区里的可交互元素必须标 `NoDrag`**：命中拖动区的点击会被系统当成"拖标题栏"，元素收不到 `WM_LBUTTONDOWN`，永远点不动。
 2. **拖动区内的元素收不到鼠标消息**：没有 hover 高亮、没有 click、没有滚轮 —— 拖动窗口的必然代价。

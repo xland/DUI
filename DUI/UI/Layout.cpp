@@ -40,15 +40,12 @@ Thickness ElementMargin(const Element* e, const StyleContext& ctx) {
     return ResolveThicknessDip(e, ctx, Prop::Margin, Prop::MarginPercent);
 }
 
-// box-sizing: border-box 时边框**占盒内空间** → 内容可用宽高要再扣边框宽度。
-// 默认 content-box（边框是内描边、不占盒）→ 返回零。
+// 盒模型固定为 BorderBox-only：边框始终占盒内空间 → 内容可用宽高恒扣边框。
+// 边框宽量化到整物理像素（与绘制侧同口径，见 QuantizeBorderWidth）：
+// 内容盒起点 = 边框内缘（整物理像素）→ 边框四边等厚，且子项压不到边框。
 Thickness ElementBorderBox(const Element* e, const StyleContext& ctx) {
-    if (ResolveProperty(e, Prop::BoxSizing, ctx).u !=
-        static_cast<uint32_t>(dui::BoxSizing::BorderBox)) {
-        return Thickness{};
-    }
     const StyleValue v = ResolveProperty(e, Prop::BorderWidth, ctx);
-    return {v.f, v.extra[0], v.extra[1], v.extra[2]};
+    return QuantizeBorderWidth({v.f, v.extra[0], v.extra[1], v.extra[2]}, ctx.scale);
 }
 
 // 百分比尺寸 → DIP：basis 是父内容盒；父尺寸未知（<=0）时保留内容下界。
@@ -443,7 +440,7 @@ Vec2 MeasureElement(Element* e, const Vec2& avail, const StyleContext& parentCtx
     const Thickness pad = ElementPadding(e, ctx);
     e->resolvedPadding_ = pad;   // 百分比已解析：绘制 / 文本排版与布局共用
     const Thickness mg = ElementMargin(e, ctx);
-    const Thickness bw = ElementBorderBox(e, ctx);   // border-box：边框占盒内空间
+    const Thickness bw = ElementBorderBox(e, ctx);   // BorderBox-only：边框恒占盒内空间
     const float ax = avail.x - pad.left - pad.right - mg.left - mg.right - bw.left - bw.right;
     const float ay = avail.y - pad.top - pad.bottom - mg.top - mg.bottom - bw.top - bw.bottom;
     // 百分比尺寸对准父内容盒（parentCtx.percentBasis），而非此处 avail：
@@ -486,7 +483,7 @@ Vec2 MeasureElement(Element* e, const Vec2& avail, const StyleContext& parentCtx
 
     // size 是元素盒（BorderBox，04-Layout §3）；measured_ 再向外扩出 margin 占位，
     // 父布局的聚合 / grow·shrink / Grid 轨道 / Wrap 装箱统一按外边距盒计算。
-    // border-box 时盒要装下边框 → 自然尺寸加边框宽度。
+    // 盒要装下边框 → 自然尺寸加边框宽度。
     Vec2 size{content.x + pad.left + pad.right + bw.left + bw.right,
               content.y + pad.top + pad.bottom + bw.top + bw.bottom};
 
@@ -535,10 +532,12 @@ void ArrangeElement(Element* e, const Rect& slot, const StyleContext& parentCtx,
 
     const Thickness pad = ElementPadding(e, ctx);
     e->resolvedPadding_ = pad;   // 与 Measure 同一份 DIP 结果，绘制侧直接读
-    const Thickness bw = ElementBorderBox(e, ctx);   // border-box：边框占盒内空间
+    const Thickness bw = ElementBorderBox(e, ctx);   // BorderBox-only：边框恒占盒内空间
+    const float contentW = box.w - pad.left - pad.right - bw.left - bw.right;
+    const float contentH = box.h - pad.top - pad.bottom - bw.top - bw.bottom;
     Rect content{box.x + pad.left + bw.left, box.y + pad.top + bw.top,
-                  box.w - pad.left - pad.right - bw.left - bw.right,
-                  box.h - pad.top - pad.bottom - bw.top - bw.bottom};
+                 contentW > 0.f ? contentW : 0.f,
+                 contentH > 0.f ? contentH : 0.f};
     const bool row = ResolveProperty(e, Prop::FlexDirection, ctx).u ==
                      static_cast<uint32_t>(FlexDirection::Row);
     // 百分比基准 = 本元素内容盒（视口），在 Scroller 主轴扩展前取值：
@@ -662,7 +661,8 @@ void ArrangeElement(Element* e, const Rect& slot, const StyleContext& parentCtx,
     auto BaselineOf = [&](Element* c) -> float {
         const float b = c->FirstBaseline();
         if (b < 0.f) return c->Measured().y;
-        return ElementMargin(c, ctx).top + ElementPadding(c, ctx).top + b;
+        return ElementMargin(c, ctx).top + ElementBorderBox(c, ctx).top
+             + ElementPadding(c, ctx).top + b;
     };
 
     if (wrapRow) {
@@ -856,9 +856,9 @@ void ArrangeElement(Element* e, const Rect& slot, const StyleContext& parentCtx,
             cb = ContainingBlockOf(c);
             NoteAbsoluteAnchor(cb, c);
         }
-        // Absolute 相对最近定位祖先的盒；Fixed 相对窗口。Bounds 已是绝对布局坐标，
-        // 跨层无需累加换算；绘制 / 命中在 CB 处统一消费（见 StyleResolve 锚点表）。
-        const Rect base = fixed ? WindowRectOf(c) : cb->Bounds();
+        // Absolute 相对最近定位祖先的 padding box（边框内缘）；Fixed 相对窗口。
+        // Bounds 已是绝对布局坐标，跨层无需累加换算；绘制 / 命中在 CB 处统一消费。
+        const Rect base = fixed ? WindowRectOf(c) : PaddingBoxOf(cb, ctx.scale);
         const Vec2 nat{c->measured_.x, c->measured_.y};
         ArrangeElement(c, OutOfFlowSlot(c, base, Vec2{base.w, base.h}, nat), ctx, depth + 1);
     }

@@ -193,6 +193,9 @@
     <ClCompile Include="Graphics\TextEngine.cpp">
       <Filter>源文件\Graphics</Filter>
     </ClCompile>
+    <ClCompile Include="Graphics\TextDraw.cpp">
+      <Filter>源文件\Graphics</Filter>
+    </ClCompile>
     <ClCompile Include="UI\Style.cpp">
       <Filter>源文件\UI</Filter>
     </ClCompile>

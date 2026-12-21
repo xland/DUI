@@ -26,6 +26,7 @@
 #include "Core/Dispatcher.h"
 #include "App/Dialog.h"
 #include "App/Menu.h"
+#include "Graphics/Graphics.h"
 #include "UI/UI.h"
 #include "App/Window.h"
 
@@ -53,6 +54,8 @@ public:
     // 成功后由随后的 Run() 统一驱动；失败返回 false（原因见 LastError）。
     // 注意：一个进程应当只有一个 App 实例（Dispatcher::Ui() 是进程级）。
     bool AddWindow(Window& window);
+    // 给已注册窗口启用一个运行时绘制程序（见 Window::EnablePaintProgram）
+    bool EnablePaintProgram(Window& window, graphics::ProgramId id, bool prewarm, String& error);
     // 统一消息循环：驱动所有已注册窗口；最后一个窗口销毁时退出。
     int  Run();
     // 已注册且尚未销毁的窗口数
@@ -83,14 +86,49 @@ public:
 
     const String& LastError() const noexcept { return lastError_; }
 
+    // ---- 整树离屏渲染（自动化 UI 测试 / 视觉回归钩子）----
+    // 跑与屏幕帧完全相同的 失效检查 → 布局 → 收集 管线，把窗口的整棵元素树
+    // 渲染到 w×h 的离屏 RT 并读回像素（ARGB）。窗口无需 Show、无需消息循环；
+    // 调用前后业务可自由改树。scaleOverride = 0（默认）取窗口实际 DPI 缩放；
+    // 测试可传 1.25/1.5 等模拟高 DPI 屏上的渲染。
+    // 与 RenderOffscreen（手动 collect 命令）相对：本函数渲染**真实元素树**，
+    // 布局、显隐、裁剪、层叠等全部走真实路径，可用于无头验证"某元素到底画没画"。
+    bool RenderTreeOffscreen(Window& window, uint32_t w, uint32_t h, Bitmap& out,
+                             float scaleOverride = 0.f);
+
+    // 渲染一帧（自动化测试钩子）：与 Run 主循环完全同一帧路径（尺寸同步 →
+    // 失效检查 → 布局 → 收集 → 光栅 → Present 到真实窗口）。供无消息循环的
+    // 测试驱动真实呈现路径（离屏路径覆盖不到 DComp/交换链环节）。
+    // 窗口未注册 / 已关闭 / 最小化 / 隐藏时返回 false。
+    bool RenderOneFrame(Window& window);
+
 private:
     friend class WindowHostAdapter;      // App.cpp：宿主回调多窗口生命周期
+    friend class Window;                  // Window::RenderToBitmap → App::RenderOffscreen
 
     struct WindowRecord;                 // 定义在 App.cpp（含 Device / host，不进公共头）
 
     // 帧路径（App/Frame.cpp）：尺寸同步 → 失效检查 → 重排 → 收集 → 光栅 → Present。
     // static：不依赖实例状态，供 Run 主循环与 OnResized 就地渲染共用
     static void RenderFrame(Window& window, const NativeWindow& native, graphics::Device& device);
+
+    // RenderTreeOffscreen 的实现体（App/Frame.cpp）：拿 Device 后跑
+    // 失效检查 → 布局 → 收集 → 离屏光栅读回。放 Frame.cpp 是因为收集器
+    // （Collector/DrawList）是它的文件内类型。
+    static bool CollectAndRenderTree(Window& window, graphics::Device& device,
+                                     uint32_t w, uint32_t h, Bitmap& out,
+                                     float scaleOverride);
+
+    // 离屏渲染（App.cpp）：取该窗口的 Device → 跑 collect → 同步资源 →
+    // 渲染到离屏 RT → 读回。Window::RenderToBitmap 的实现。
+    bool RenderOffscreen(Window& window, uint32_t w, uint32_t h,
+                         const std::function<void(graphics::Painter&)>& collect,
+                         Bitmap& out);
+
+    // 资源同步（App/Frame.cpp）：字形图集页 + 图像纹理仓库 → Device。
+    // 帧路径与离屏路径共用：离屏渲染发生在帧之外，纹理必须先到 GPU。
+    static void SyncGlyphPages(graphics::Device& device);
+    static void SyncTextures(graphics::Device& device);
 
     // WM_DESTROY：标记记录待清理，返回 true 表示"最后一个窗口且策略允许 → 退出"
     bool OnWindowDestroyed(WindowHostAdapter* host);

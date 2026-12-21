@@ -45,20 +45,15 @@ Vec2 Text::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) con
     const bool ellipsis =
         ctx.textOverflow == static_cast<uint32_t>(dui::TextOverflow::Ellipsis);
 
-    // 换行宽：显式 Width 优先（元素盒宽 − 内边距 − border-box 的边框），
+    // 换行宽：显式 Width 优先（元素盒宽 − 内边距 − 边框），
     // 否则用父给的内容可用宽。与 TextBox 多行的既有做法一致（TextBox.cpp:488）。
     // 少了这一步，设了 Width 的 Text 仍按父可用宽排版 → 单行不折行 → 溢出元素盒。
     float wrapW = maxW;
     StyleValue wv;
     if (TryResolve(this, Prop::Width, ctx, wv)) {
         const Thickness pad = ResolvedPadding();
-        float bw = 0.f;
-        if (ResolveProperty(this, Prop::BoxSizing, ctx).u ==
-            static_cast<uint32_t>(dui::BoxSizing::BorderBox)) {
-            const Thickness bwv = ValueAsThickness(ResolveProperty(this, Prop::BorderWidth, ctx));
-            bw = bwv.left + bwv.right;
-        }
-        const float own = wv.f - pad.left - pad.right - bw;
+        const Thickness bwv = ValueAsThickness(ResolveProperty(this, Prop::BorderWidth, ctx));
+        const float own = wv.f - pad.left - pad.right - bwv.left - bwv.right;
         // 父可用宽更小时以它为准（近似 flex-shrink 后的盒宽，避免超出父容器）
         if (own > 0.f && own < wrapW) wrapW = own;
     }

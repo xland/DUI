@@ -28,6 +28,7 @@
 
 #include "App/Dialog.h"
 #include "App/Menu.h"
+#include "Graphics/Graphics.h"
 #include "UI/UI.h"
 
 namespace dui {
@@ -112,6 +113,13 @@ struct WindowOptions {
     WindowCorner corner = WindowCorner::Round;
 };
 
+// 离屏渲染的产物：BGRA8 **straight alpha**、**顶向下**行序、stride = width*4。
+// 与 dui::graphics::TextureStore 的像素约定一致（见 Graphics.h 的纹理仓库注释）。
+struct Bitmap {
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> pixels;
+};
+
 class Window {
 public:
     explicit Window(const WindowOptions& options = {});
@@ -144,6 +152,20 @@ public:
     void  MoveToPx(float xPx, float yPx);  // 只移动，尺寸不变
     void  Resize(float wDip, float hDip);  // 只改尺寸，位置不变（尺寸 DIP，与 Style 一致）
     void  Center();               // 移到所在屏工作区正中（尺寸不变）
+
+    // ---- 离屏渲染（导出）----
+    // 把 collect 回调搭出的场景渲染到 w×h 的离屏 RT 并读回（BGRA8 straight、
+    // 顶向下）。走的是与窗口渲染**完全相同**的管线（收集 → 发射 → 提交），
+    // 只是目标换成离屏纹理 → 产物与屏幕画面同源，不会出现"两套实现"的偏差。
+    // 典型用法：截图工具导出（底图 + 标记），导出恒为 1:1 图像像素。
+    // 注意：collect 里画的东西用**物理像素**定位（DIP 会被 scale 换算）。
+    bool RenderToBitmap(uint32_t w, uint32_t h,
+                        const std::function<void(graphics::Painter&)>& collect,
+                        Bitmap& out);
+
+    // 启用一个已注册的运行时绘制程序（AddWindow 之后、首次渲染之前调用）：
+    // prewarm=true 时启用阶段即编译着色器，避免首帧卡顿；未启用的程序不编译。
+    bool EnablePaintProgram(graphics::ProgramId id, bool prewarm, String& error);
 
     // 运行期切换（对应 WindowOptions 同名配置；native 未建时安全 no-op）
     void SetTopmost(bool on);              // 置顶 / 取消置顶

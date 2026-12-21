@@ -286,29 +286,28 @@ if (i == 2) box.Margin(dui::Thickness(0.f, 24.f));  // 两参构造：上/下 0�
 
 > `dui::Thickness` 的两参构造口径是 **(上/下, 左/右)**，四参构造是 **(左, 上, 右, 下)**；四参顺序与 CSS `border-width` 一致。
 
-### 5.2 `box-sizing`：边框算不算盒内
+### 5.2 盒模型：边框恒占盒内空间
 
-框架默认 `PaddingBox`：**宽高含内边距、不含边框**；边框是**内描边**（画在盒内缘），所以会压住内容。
-`BorderBox`：**宽高含内边距与边框**，边框占盒内空间 → 内容区 = 盒 − 边框 − 内边距。
+DUI 固定使用 **BorderBox-only** 盒模型：
+
+```text
+元素盒（Width / Height）
+└── border
+    └── padding
+        └── content
+```
+
+`Width` / `Height` 始终包含边框与内边距；内容区 = 元素盒 − 边框 − 内边距。边框不再压住子元素与文本，子元素从边框内缘之后开始布局。`BoxSizing` 样式与 `dui::BoxSizing` 枚举已删除，无需也不能再切换盒模型。
 
 ```cpp
-// 默认 PaddingBox：边框内描边 → 压在内容上
-dui::Panel* paddingBox = row->AddChild<dui::Panel>(dui::Style()
-    .Width(200.f).Height(90.f)
-    .Background(0xFFFFFFFF)
-    .BorderWidth(10.f).BorderColor(0xFF4472C4));
-
-// BorderBox：边框占盒内空间 → 内容不被压住
-dui::Panel* borderBox = row->AddChild<dui::Panel>(dui::Style()
+dui::Panel* box = row->AddChild<dui::Panel>(dui::Style()
     .Width(200.f).Height(90.f)
     .Background(0xFFFFFFFF)
     .BorderWidth(10.f).BorderColor(0xFFED7D31)
-    .BoxSizing(dui::BoxSizing::BorderBox));
+    .Padding(8.f));
+
+// 内容区 = 164 × 54 DIP（左右/上下边框各 10，内边距各 8）
 ```
-
-![示例 5.2：PaddingBox 与 BorderBox](Sytles/05-2.png)
-
-左边蓝框的 10 DIP 边框盖住了首行文字；右边橙框同样宽高，但因为边框被算进盒内，文字完整可见。
 
 ---
 
@@ -316,7 +315,7 @@ dui::Panel* borderBox = row->AddChild<dui::Panel>(dui::Style()
 
 ### 6.1 边框与圆角
 
-`BorderWidth` + `BorderColor` 画一条**内描边**（画在盒内缘）；`CornerRadius` 设圆角，边框会沿圆角路径绘制。是否挤压内容取决于 `box-sizing`（§5.2）：默认 `PaddingBox` 下边框不占盒、压在内容上；`BorderBox` 下边框占盒内空间、内容区相应缩小。
+`BorderWidth` + `BorderColor` 在元素盒内缘画一条边框，并**占据盒内空间**；`CornerRadius` 设圆角，边框会沿圆角路径绘制。内容区恒为元素盒减去四边边框与内边距（§5.2）。
 
 ```cpp
 // 四边等宽实线 + 四角同值圆角
@@ -458,7 +457,7 @@ alpha->AddChild<dui::Text>(L"Opacity(0.45)\n整体半透明");
 
 ### 9.1 `Overflow` 裁剪，`Visible(false)` 隐藏
 
-`Overflow` 决定内容是否被裁到元素盒内：`Visible`（默认，同 CSS，不裁剪）、`Hidden`（裁到**元素盒 = padding box**，同 CSS）、`Scroll`（与 `Hidden` 同义，只裁不画滚动条 —— 框架的滚动条用 `dui::Scroller` 控件实现）。
+`Overflow` 决定内容是否被裁到边框内：`Visible`（默认，同 CSS，不裁剪）、`Hidden`（裁到 **padding box = 元素盒内缩四边边框**；有圆角时按内缘圆角裁剪）、`Scroll`（与 `Hidden` 同义，只裁不画滚动条 —— 框架的滚动条用 `dui::Scroller` 控件实现）。
 
 `Visible(false)` 则相反：**不可见但仍占位**，后面的元素不会被前移，也不参与命中测试（继承属性，子元素可显式设 `Visible(true)` 反转）。
 
@@ -519,7 +518,6 @@ normal->AddChild<dui::Text>(L"④ 正常显示的一格", dui::Style().FontSize(
 | `BorderWidth`        | `float` / `Thickness`             | 0（无边框）     | 否   |
 | `BorderColor`        | `0xAARRGGBB`                      | 透明            | 否   |
 | `BorderStyle`        | `Solid` / `Dashed` / `Dotted`     | `Solid`         | 否   |
-| `BoxSizing`          | `PaddingBox` / `BorderBox`        | `PaddingBox`    | 否   |
 | `Shadow`             | `(blur, color, offsetX, offsetY)` | 无              | 否   |
 | `Padding` / `Margin` | `float` / `Thickness`             | 0               | 否   |
 | `Overflow`           | `Visible` / `Hidden` / `Scroll`   | `Visible`       | 否   |

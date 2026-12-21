@@ -215,14 +215,14 @@ bool SaveImageFile(const wchar_t* path, const DecodedImage& img,
 - 解码结果统一为 BGRA8；失败时 `err` 填简短 UTF-16 原因。静态接口只取第 0 帧；动画用 `DecodeAnimatedImageFile`。
 - 编码统一收 `BGRA8 straight alpha`：JPEG 无 alpha，内部转 24bpp BGR 并支持 `jpegQuality`；PNG / BMP / TIFF 直接走 BGRA。实际可用性取决于系统安装的 WIC 编码器。不支持 GIF 编码。
 - `graphics::TextureStore::Instance()` 是进程级纹理仓库（CPU 侧像素），`Register()` 返回 `shared_ptr` 句柄，`Sync(device)` 由 App 每帧调用上传脏纹理、回收已释放纹理。UI 层通过 `dui::Image` 间接使用它。
-- `Painter::AddImageQuad(textureId, rect, color, scale)` 是底层绘制原语：纹理 id 由 `TextureStore` 内部持有，**业务层拿不到，不要直接调用**。自绘控件里要显示位图，请挂 `dui::Image` 子控件；`dui::Canvas` 只有矢量图元，无图像 API（见 [CustomCtrl.md](./CustomCtrl.md) §3.5）。
+- `Painter::AddImageQuad(textureId, rect, color, scale, srcUvRect = {}, capsuleMask = {})` 是底层绘制原语：纹理 id 由 `TextureStore` 内部持有，**业务层拿不到，不要直接调用**。`srcUvRect` 非空时只贴纹理的一块（其余铺满 `rect`）；`capsuleMask` 非空时只画"线段 + 半径"的范围（圆头粗线）。自绘控件里要显示位图，请挂 `dui::Image` 子控件；`dui::Canvas` 只有矢量图元，无图像 API（见 [CustomCtrl.md](./CustomCtrl.md) §3.5）。
 
 ---
 
 ## 9. 已知限制
 
 1. 适配方式只有 contain；无 `cover` / `fill` / `object-position`。
-2. 无圆角 / 阴影 / 遮罩（图像走纹理采样，没有 SDF 裁形）。
+2. 无圆角 / 阴影（图像走纹理采样，没有 SDF 裁形）；底层 `AddImageQuad` 只有胶囊遮罩，没有椭圆遮罩与九宫格。
 3. 动画仅 GIF；纹理常驻显存直到控件释放（无 LRU 淘汰）。
 4. 不做多倍图；高 DPI 按物理像素 1:1 显示。
 5. SVG 是图标级子集，不支持项静默忽略；无浏览器级兼容。

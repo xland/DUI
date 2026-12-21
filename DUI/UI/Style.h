@@ -37,7 +37,7 @@ enum class Prop : uint16_t {
     Cursor,
     // 盒模型
     Padding, Margin, CornerRadius, Opacity, BackgroundColor,
-    // 边框（CSS border 子集：实线、等宽、内描边；不参与布局，见 15-Properties §4.3）
+    // 边框（CSS border 子集：实线、等宽；占盒内空间，见 15-Properties §4.3）
     BorderWidth, BorderColor,
     // 尺寸
     Width, Height, MinWidth, MaxWidth,
@@ -86,9 +86,6 @@ enum class Prop : uint16_t {
     // 边框线型（M5.57；追加在表尾）：
     //   BorderStyle u = dui::BorderStyle（Solid / Dashed / Dotted；非继承）
     BorderStyle,
-    // 盒模型（M5.58；追加在表尾）：
-    //   BoxSizing u = dui::BoxSizing（ContentBox / BorderBox；非继承）
-    BoxSizing,
     // 窗口拖动区（M5.61；追加在表尾，不重排已有属性 ID）：
     //   AppRegion u = dui::AppRegion（None / Drag / NoDrag；**继承属性**）
     AppRegion,
@@ -115,6 +112,12 @@ enum class Prop : uint16_t {
     AlignContent,
     LeftPercent, TopPercent, RightPercent, BottomPercent,
     PaddingPercent, MarginPercent,
+    // 文本软换行（追加在表尾，不重排已有属性 ID）：
+    //   NoWrap u = 1 禁软换行 / 0 按可用宽折行（非继承；CSS white-space:nowrap 子集）。
+    //   仅多行编辑（TextArea）有意义：显式 \n 两种模式都照常分行；设 1 后行不再被
+    //   可用宽折断，编辑框随最长行长宽 —— 与"不写 Width 的 autoSize 多行编辑框 +
+    //   提交态按同一文本自行渲染"的所见即所得配套。单行 TextBox 本就不折行。
+    NoWrap,
 };
 
 // 状态位（03-Style §6.2 已定全集）；disabled/selected 等写入方见文档
@@ -165,7 +168,7 @@ enum class Position : uint8_t { Static, Relative, Absolute, Fixed };   // 04-Lay
 enum class Justify : uint8_t { Start, Center, End, SpaceBetween, SpaceAround, SpaceEvenly };  // 主轴对齐（04-Layout §4.1）
 // 交叉轴对齐：Stretch 拉满 / Start / Center / End（贴末端）/ Baseline（首行基线对齐）
 enum class Align : uint8_t { Stretch, Start, Center, End, Baseline };
-// 溢出处理（CSS overflow 子集）：Visible 不裁剪 / Hidden 裁剪到元素盒（padding box）/
+// 溢出处理（CSS overflow 子集）：Visible 不裁剪 / Hidden 裁剪到 padding box（边框内缘）/
 // Scroll 裁剪但不显示滚动条（框架的滚动用 Scroller 控件实现）
 enum class Overflow : uint8_t { Visible, Hidden, Scroll };
 enum class FontWeight : uint8_t { Normal, Medium, SemiBold, Bold };
@@ -199,10 +202,6 @@ enum class TextAlign : uint8_t { Start, Center, End };
 // 边框线型（CSS border-style 子集；非继承）：
 // Solid = 实线；Dashed = 虚线；Dotted = 点线
 enum class BorderStyle : uint8_t { Solid, Dashed, Dotted };
-// 盒模型（CSS box-sizing 子集；非继承）：
-// PaddingBox = 宽高含内边距、不含边框（框架默认：边框是内描边，不占盒、不挤压内容）；
-// BorderBox  = 宽高含内边距与边框（边框占盒内空间 → 内容区 = 盒 − 内边距 − 边框）
-enum class BoxSizing : uint8_t { PaddingBox, BorderBox };
 // 窗口拖动区（app-region；12-Windowing §6.2；**继承属性**）：
 //   None   = 未设置（默认）：不参与拖动
 //   Drag   = 该元素区域可拖动窗口（等价 HTCAPTION，拖动由系统接管）
@@ -376,9 +375,6 @@ public:
     Style& Visible(bool on);
     // 溢出：Hidden 裁剪到元素盒（padding box）；Scroll 裁剪但不画滚动条（滚动用 Scroller 控件）
     Style& Overflow(dui::Overflow v);
-    // 盒模型（CSS box-sizing；非继承）：ContentBox = 宽高不含边框（默认）、
-    // BorderBox = 宽高含边框（内容区 = 盒 − 边框 − 内边距）
-    Style& BoxSizing(dui::BoxSizing v);
     // 窗口拖动区（app-region；继承属性）：该元素区域可拖动窗口（拖动由系统接管）。
     // 子元素设 NoDrag 可挖洞（恢复交互，如标题栏里的按钮）。
     // 仅对无边框窗口有意义（12-Windowing §6.2）。
@@ -389,6 +385,10 @@ public:
     // 文本选择（CSS user-select 子集；M5.63）：true = 允许用户拖选本元素文本并复制；
     // 默认 false（不允许选择）。仅 dui::Text 有效（非继承）。
     Style& UserSelect(bool on);
+    // 文本不软换行（CSS white-space:nowrap 子集；非继承）：显式 \n 照常分行，
+    // 行不再按可用宽折断。仅多行编辑（TextArea）有意义 —— 配合"不写 Width 的
+    // 自动尺寸"，编辑框随最长行长宽；单行 TextBox 本就不折行，此属性无效果。
+    Style& NoWrap(bool on);
     // 指针形态（鼠标光标；语义同 CSS 的 cursor）
     // 生效范围 = 指针位于该元素上时；命中链就近者胜（未指定则沿链取父级的，
     // 与 CSS 的 cursor 继承同效）。不需要 hover 变体：指针不在元素上时，
@@ -414,7 +414,7 @@ public:
     // 时按 CSS 规则同比例缩小（见 15-Properties §4.1）。
     Style& CornerRadius(float dip);
     Style& CornerRadius(const CornerRadii& r);
-    // 边框（CSS border 子集）：实线/虚线、等宽或分边、内描边（画在盒内缘，不改布局盒）。
+    // 边框（CSS border 子集）：实线/虚线、等宽或分边；占盒内空间，内容区在其内缘之后。
     // 圆角随元素 CornerRadius（内缘半径 = 元素半径 − 边框宽）；分边时圆角不生效。
     Style& BorderWidth(float dip);              // 四边同宽
     Style& BorderWidth(const Thickness& t);     // 分边（左 / 上 / 右 / 下，同 Thickness 口径）

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -25,6 +26,13 @@ namespace {
 
 // 索引缓冲按此容量一次性分配；超出（>16k quads）在 M5 图集分批时重新设计
 constexpr uint32_t kMaxQuads = 16384;
+
+// b1：每个绘制单元一份圆角裁剪参数（48B，HLSL float4 ×3）
+struct UnitClipCb {
+    float rect[4];      // centerX, centerY, halfW, halfH
+    float radii[4];     // tl, tr, br, bl
+    float enabled[4];   // x = 0/1
+};
 
 // 四角圆角半径夹紧（CSS border-radius 溢出规则的简化版）：
 //  ① 每角不超过 min(w,h)/2 —— 超过则圆弧中心跑到盒外，SDF 不再是真实距离
@@ -43,6 +51,36 @@ void ClampRadii(float r[4], float w, float h) {
     if (left > h && left > 0.f) f = std::min(f, h / left);
     if (right > h && right > 0.f) f = std::min(f, h / right);
     if (f < 1.f) for (int i = 0; i < 4; ++i) r[i] *= f;
+}
+
+// per-unit 圆角裁剪：scissor 只能矩形，这里在像素着色器按父级 padding box
+// 的 SDF 再乘一次覆盖率。b1 由 Device::Render 逐单元更新；enabled=0 时零成本。
+// MSVC 不接受"宏展开的 raw string literal + raw string literal"相邻拼接，
+// 故改为运行时 std::string 拼接；这只在设备初始化时执行一次。
+constexpr char kClipCommon[] = R"(
+cbuffer UnitClip : register(b1) {
+    float4 g_clipRect;      // xy = center, zw = half ext（物理像素）
+    float4 g_clipRadii;     // 左上 / 右上 / 右下 / 左下（物理像素）
+    float4 g_clipEnabled;   // x = 0/1
+};
+float UnitClipCoverage(float2 pos) {
+    if (g_clipEnabled.x < 0.5) return 1.0;
+    float2 p = pos - g_clipRect.xy;
+    float4 r = g_clipRadii;
+    r.xy = (p.x > 0.0) ? r.yz : r.xw;
+    r.x  = (p.y > 0.0) ? r.y : r.x;
+    float2 q = abs(p) - g_clipRect.zw + r.x;
+    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r.x;
+    return 1.0 - smoothstep(-0.5, 0.5, d);
+}
+)";
+
+std::string WithUnitClip(const char* body) {
+    std::string src;
+    src.reserve(sizeof(kClipCommon) + std::strlen(body));
+    src.append(kClipCommon);
+    src.append(body);
+    return src;
 }
 
 constexpr char kVS[] = R"(
@@ -76,7 +114,7 @@ VSOut VSMain(VSIn i) {
 )";
 
 // 圆角矩形 SDF + 1 像素过渡带抗锯齿（10-Rendering §6.2 / §9-3）
-constexpr char kPS[] = R"(
+const std::string kPS = WithUnitClip(R"(
 struct PSIn {
     float4 svpos  : SV_Position;
     float2 local  : TEXCOORD0;
@@ -98,12 +136,12 @@ float4 PSMain(PSIn i) : SV_Target {
     // 过渡带固定 1 像素：d 是像素空间的真实距离（梯度模长=1）。
     // 不能用 fwidth —— 它等于 |ddx|+|ddy|，斜向梯度会算出 1.41 倍宽度，
     // 导致同一形状的不同方向粗细不一（斜边粗、直边细）。
-    float  cov = 1.0 - smoothstep(-0.5, 0.5, d);
+    float  cov = (1.0 - smoothstep(-0.5, 0.5, d)) * UnitClipCoverage(i.svpos.xy);
     float4 c = i.color;
     c.rgb *= c.a;                       // straight → 预乘（ADR-013）
     return float4(c.rgb * cov, c.a * cov);
 }
-)";
+)" );
 
 // 字形批（图集采样）：R8 覆盖率 × 文字色；straight → 预乘（ADR-013）
 constexpr char kVSG[] = R"(
@@ -130,7 +168,7 @@ VSOutG VSMain(VSInG i) {
 }
 )";
 
-constexpr char kPSG[] = R"(
+const std::string kPSG = WithUnitClip(R"(
 Texture2D g_atlas : register(t0);
 SamplerState g_sampler : register(s0);
 struct PSInG {
@@ -144,29 +182,14 @@ struct PSOutG {
 };
 PSOutG PSMain(PSInG i) {
     const float4 t = g_atlas.Sample(g_sampler, i.uv);   // R/G/B = 左/中/右子像素覆盖率，A = 最大值
+    const float clipCov = UnitClipCoverage(i.svpos.xy);
     PSOutG o;
-    o.color = float4(i.color.rgb * i.color.a * t.rgb, i.color.a * t.a);
-    o.cov   = float4(t.rgb, t.a);
+    o.color = float4(i.color.rgb * i.color.a * t.rgb * clipCov,
+                     i.color.a * t.a * clipCov);
+    o.cov   = float4(t.rgb * clipCov, t.a * clipCov);
     return o;
 }
-)";
-
-// 图像批（彩色纹理采样）：BGRA8 纹理 × 颜色；输出预乘（ADR-013）。
-// 顶点格式与字形批相同（pos + uv + color）→ 复用 vsG_ / layoutG_，只换 PS。
-constexpr char kPSI[] = R"(
-Texture2D g_tex : register(t0);
-SamplerState g_sampler : register(s0);
-struct PSInI {
-    float4 svpos : SV_Position;
-    float2 uv    : TEXCOORD0;
-    float4 color : COLOR;
-};
-float4 PSMain(PSInI i) : SV_Target {
-    float4 t = g_tex.Sample(g_sampler, i.uv);   // BGRA8（straight alpha）
-    float a = t.a * i.color.a;
-    return float4(t.rgb * i.color.rgb * a, a);   // straight → 预乘（ADR-013）
-}
-)";
+)" );
 
 // 渐变批（LUT 采样 + 圆角矩形 SDF 裁形）：顶点携带 LUT 采样 u（可越界，由
 // sampler 地址模式处理 Pad/Repeat/Reflect）+ SDF 参数。LUT 是 N×1 的 BGRA8 色带，
@@ -200,7 +223,7 @@ VSOut VSMain(VSIn i) {
 }
 )";
 
-constexpr char kPSGrad[] = R"(
+const std::string kPSGrad = WithUnitClip(R"(
 Texture2D g_lut : register(t0);
 SamplerState g_sampler : register(s0);   // 地址模式：CLAMP/WRAP/MIRROR
 struct PSIn {
@@ -220,11 +243,11 @@ float sdRoundBox4(float2 p, float2 b, float4 r) {
 float4 PSMain(PSIn i) : SV_Target {
     float4 t = g_lut.Sample(g_sampler, float2(i.u, 0.5));   // straight BGRA8
     float  d = sdRoundBox4(i.local, i.ext, i.radii);
-    float  cov = 1.0 - smoothstep(-0.5, 0.5, d);
+    float  cov = (1.0 - smoothstep(-0.5, 0.5, d)) * UnitClipCoverage(i.svpos.xy);
     float  a = t.a * i.color.a;
     return float4(t.rgb * a * cov, a * cov);               // straight → 预乘（ADR-013）
 }
-)";
+)" );
 
 // 形状批（SDF 图元）：一个四边形 + 局部空间有符号距离 + 1 像素过渡带 AA。
 // kind：0 胶囊（线段）/ 1 椭圆 / 2 圆角矩形；halfStroke = 0 填充，> 0 描边。
@@ -264,7 +287,7 @@ VSOutS VSMain(VSInS i) {
 }
 )";
 
-constexpr char kPSS[] = R"(
+const std::string kPSS = WithUnitClip(R"(
 struct PSInS {
     float4 svpos     : SV_Position;
     float2 local     : TEXCOORD0;
@@ -279,6 +302,23 @@ float sdSegment(float2 p, float2 a, float2 b) {
     float2 pa = p - a, ba = b - a;
     float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
     return length(pa - ba * h);
+}
+// 三角形：凸多边形的精确 SDF —— 到三条边的最小距离（无符号），
+// 内外由三个半平面共同判定。顶点相对 quad 中心（物理像素）。
+// 先按有向面积把绕向归一为 CCW（左法线指向内部），两种绕向都给出正确符号。
+float edgeSignedDist(float2 p, float2 a, float2 b) {
+    float2 ba = b - a;
+    float len = length(ba);
+    float2 n = float2(-ba.y, ba.x) / max(len, 1e-5);   // 左法线
+    return dot(n, p - a);                              // >0 在边内侧
+}
+float sdTriangle(float2 p, float2 a, float2 b, float2 c) {
+    float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    if (area < 0.0) { float2 t = b; b = c; c = t; }   // 顺时针 → 交换两个顶点
+    float d = min(min(sdSegment(p, a, b), sdSegment(p, b, c)), sdSegment(p, c, a));
+    float e = max(max(edgeSignedDist(p, a, b), edgeSignedDist(p, b, c)),
+                  edgeSignedDist(p, c, a));
+    return (e > 0.0) ? -d : d;
 }
 // 椭圆：沿径向的近似真实距离（等值线是椭圆，且梯度模长≈1 → 描边宽度均匀、
 // 过渡带宽度正确；中心无奇点）
@@ -302,11 +342,13 @@ float4 PSMain(PSInS i) : SV_Target {
         d = sdSegment(i.local, i.params.xy, i.params.zw) - i.extraKind.x;
     } else if (i.extraKind.y < 1.5) {     // 椭圆
         d = sdEllipse(i.local, i.params.xy);
-    } else {                              // 圆角矩形 / 阴影圆角矩形
+    } else if (i.extraKind.y < 3.5) {     // 圆角矩形 / 阴影圆角矩形
         d = sdRoundBox4(i.local, i.params.xy, i.radii);
+    } else {                              // 三角形（kind 4）
+        d = sdTriangle(i.local, i.params.xy, i.params.zw, i.radii.xy);
     }
     float cov;
-    if (i.extraKind.y > 2.5) {
+    if (i.extraKind.y > 2.5 && i.extraKind.y < 3.5) {   // kind 3 阴影
         // kind 3 阴影：halfStroke 复用为 blur（像素）。以元素边界为中心的 S 形
         // 衰减带（d=0 处 cov=0.5，与高斯模糊在边界处的半强度一致）；盒外部分
         // 即投影，盒内部分由元素背景覆盖。
@@ -319,10 +361,11 @@ float4 PSMain(PSInS i) : SV_Target {
         cov = 1.0 - smoothstep(-0.5, 0.5, d);
     }
     float4 c = i.color;
+    const float clipCov = UnitClipCoverage(i.svpos.xy);
     c.rgb *= c.a;                        // straight → 预乘（ADR-013）
-    return float4(c.rgb * cov, c.a * cov);
+    return float4(c.rgb * cov * clipCov, c.a * cov * clipCov);
 }
-)";
+)" );
 
 bool CompileShader(const char* src, const char* entry, const char* target, ID3DBlob** blob, String& error) {
     ID3DBlob* err = nullptr;
@@ -341,6 +384,73 @@ bool CompileShader(const char* src, const char* entry, const char* target, ID3DB
     return true;
 }
 
+// ---- 运行时绘制程序注册表 ---------------------------------------------------
+// ProgramId 直接当数组下标：内建 0..6 + 动态 8..63。描述结构的字符串由注册表
+// 自己持有副本，业务用栈上 std::string 拼 HLSL 也安全。
+struct RegisteredProgram {
+    PaintProgramDesc desc;
+    std::string nameStorage;
+    std::string vsStorage;
+    std::string psStorage;
+};
+
+std::unique_ptr<RegisteredProgram> g_programs[kMaxPaintPrograms];
+ProgramId g_opProgram[7] = {kInvalidProgram, kInvalidProgram, kInvalidProgram,
+                            kInvalidProgram, kInvalidProgram, kInvalidProgram,
+                            kInvalidProgram};
+uint32_t g_quadBytes[kMaxPaintPrograms] = {
+    4 * sizeof(Vertex), 4 * sizeof(GlyphVertex), 4 * sizeof(ShapeVertex),
+    4 * sizeof(ImageVertex), 4 * sizeof(GradientVertex), 4 * sizeof(MosaicVertex),
+    4 * sizeof(PolyVertex),
+};
+UINT g_stride[kMaxPaintPrograms] = {
+    static_cast<UINT>(sizeof(Vertex)), static_cast<UINT>(sizeof(GlyphVertex)),
+    static_cast<UINT>(sizeof(ShapeVertex)), static_cast<UINT>(sizeof(ImageVertex)),
+    static_cast<UINT>(sizeof(GradientVertex)), static_cast<UINT>(sizeof(MosaicVertex)),
+    static_cast<UINT>(sizeof(PolyVertex)),
+};
+
+size_t AttribBytes(AttribFormat f) noexcept {
+    switch (f) {
+    case AttribFormat::Float:      return 4;
+    case AttribFormat::Float2:     return 8;
+    case AttribFormat::Float3:     return 12;
+    case AttribFormat::Float4:     return 16;
+    case AttribFormat::UByte4Norm: return 4;
+    }
+    return 0;
+}
+
+DXGI_FORMAT AttribDxgi(AttribFormat f) noexcept {
+    switch (f) {
+    case AttribFormat::Float:      return DXGI_FORMAT_R32_FLOAT;
+    case AttribFormat::Float2:     return DXGI_FORMAT_R32G32_FLOAT;
+    case AttribFormat::Float3:     return DXGI_FORMAT_R32G32B32_FLOAT;
+    case AttribFormat::Float4:     return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    case AttribFormat::UByte4Norm: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    }
+    return DXGI_FORMAT_UNKNOWN;
+}
+
+bool KnownSemantic(const char* s) noexcept {
+    return s != nullptr && (std::strcmp(s, "POSITION") == 0 ||
+                            std::strcmp(s, "TEXCOORD") == 0 ||
+                            std::strcmp(s, "COLOR") == 0);
+}
+
+const PaintProgramDesc* FindProgram(ProgramId id) noexcept {
+    if (id >= kFirstPaintProgram && id < kMaxPaintPrograms && g_programs[id] != nullptr)
+        return &g_programs[id]->desc;
+    return nullptr;
+}
+
+// 指令 op → 实际使用的 program（动态 op 直接用 op，内建 3/5/6 走映射）
+ProgramId ProgramOfOp(uint32_t op) noexcept {
+    if (op >= kFirstPaintProgram) return FindProgram(op) != nullptr ? op : kInvalidProgram;
+    if (op < 7) return g_opProgram[op];
+    return kInvalidProgram;
+}
+
 // 指令在物理像素空间的 AABB，用于视口剔除。四类 op 的坐标语义不同
 // （Rect / Image 存 DIP、Glyph 存布局空间物理像素、Shape 存含 origin 的物理像素），
 // 先各自还原矩形，再施加状态槽的有效矩阵取四角包围盒。
@@ -349,6 +459,7 @@ Rect CommandBounds(const PaintCommand& c, const PaintState& st,
     float x0, y0, x1, y1;
     if (c.op == static_cast<uint32_t>(PaintOp::Rect) ||
         c.op == static_cast<uint32_t>(PaintOp::Image) ||
+        c.op == static_cast<uint32_t>(PaintOp::Mosaic) ||
         c.op == static_cast<uint32_t>(PaintOp::Gradient)) {
         x0 = (c.p[0] + st.originDipX) * scale;
         y0 = (c.p[1] + st.originDipY) * scale;
@@ -359,6 +470,15 @@ Rect CommandBounds(const PaintCommand& c, const PaintState& st,
         y0 = c.p[1] + st.originDipY * scale;
         x1 = x0 + c.p[2];
         y1 = y0 + c.p[3];
+    } else if (c.op == static_cast<uint32_t>(PaintOp::Poly)) {
+        // 多边形：p[2..5] 已是物理像素的包围盒（含描边外扩）。
+        x0 = c.p[2]; y0 = c.p[3]; x1 = c.p[4]; y1 = c.p[5];
+    } else if (c.op >= kFirstPaintProgram) {
+        // 自定义程序：p[0..3] 约定为 DIP 矩形（与 Image/Gradient 同口径）。
+        x0 = (c.p[0] + st.originDipX) * scale;
+        y0 = (c.p[1] + st.originDipY) * scale;
+        x1 = x0 + c.p[2] * scale;
+        y1 = y0 + c.p[3] * scale;
     } else {   // Shape：p[9] 是描边半宽，SDF 会在该外扩范围内着色
         const float pad = c.p[9];
         x0 = c.p[0] - c.p[2] - pad;
@@ -379,6 +499,67 @@ Rect CommandBounds(const PaintCommand& c, const PaintState& st,
 }  // namespace
 
 // ---------------------------------------------------------------------------
+// 运行时绘制程序注册（公共 API）
+// ---------------------------------------------------------------------------
+
+ProgramId RegisterPaintProgram(const PaintProgramDesc& desc, String& error) {
+    if (desc.emit == nullptr || desc.stride == 0 || (desc.stride % 4u) != 0 ||
+        desc.vs == nullptr || desc.ps == nullptr || desc.attribs.empty()) {
+        error = L"RegisterPaintProgram: invalid desc";
+        return kInvalidProgram;
+    }
+    for (const VertexAttrib& a : desc.attribs) {
+        if (!KnownSemantic(a.semantic)) {
+            error = L"RegisterPaintProgram: unknown semantic";
+            return kInvalidProgram;
+        }
+        const size_t bytes = AttribBytes(a.format);
+        if (bytes == 0 || a.offset > desc.stride || bytes > desc.stride - a.offset) {
+            error = L"RegisterPaintProgram: attrib out of stride";
+            return kInvalidProgram;
+        }
+    }
+    ProgramId id = kFirstPaintProgram;
+    for (; id < kMaxPaintPrograms && g_programs[id] != nullptr; ++id) {}
+    if (id >= kMaxPaintPrograms) {
+        error = L"RegisterPaintProgram: no free slot";
+        return kInvalidProgram;
+    }
+    auto reg = std::make_unique<RegisteredProgram>();
+    reg->nameStorage = desc.name != nullptr ? desc.name : "";
+    reg->vsStorage = desc.vs;
+    reg->psStorage = desc.ps;
+    reg->desc = desc;
+    reg->desc.name = reg->nameStorage.c_str();
+    reg->desc.vs = reg->vsStorage.c_str();
+    reg->desc.ps = reg->psStorage.c_str();
+    g_programs[id] = std::move(reg);
+    g_quadBytes[id] = desc.stride * 4u;
+    g_stride[id] = static_cast<UINT>(desc.stride);
+    return id;
+}
+
+const PaintProgramDesc* GetPaintProgram(ProgramId id) noexcept {
+    return FindProgram(id);
+}
+
+bool MapPaintOpToProgram(PaintOp op, ProgramId id, String& error) {
+    const uint32_t raw = static_cast<uint32_t>(op);
+    if (raw != static_cast<uint32_t>(PaintOp::Image) &&
+        raw != static_cast<uint32_t>(PaintOp::Mosaic) &&
+        raw != static_cast<uint32_t>(PaintOp::Poly)) {
+        error = L"MapPaintOpToProgram: only Image/Mosaic/Poly can be mapped";
+        return false;
+    }
+    if (FindProgram(id) == nullptr) {
+        error = L"MapPaintOpToProgram: program not registered";
+        return false;
+    }
+    g_opProgram[raw] = id;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Painter
 // ---------------------------------------------------------------------------
 
@@ -390,6 +571,8 @@ void Painter::Reset() {
     originDipX_ = 0.f;
     originDipY_ = 0.f;
     opacity_ = 1.f;
+    polyVerts_.clear();   // 与 commands_ 同生命周期：跨帧复用，Reset 时清空
+    keptTextures_.clear();   // 上一帧的临时纹理：此时上一帧已渲染完，可以释放
 }
 
 // 状态槽：与当前槽完全相同则复用，避免每元素一槽。
@@ -437,6 +620,10 @@ static uint32_t PackColor(Color color, float opacity) {
            ((color & 0xFF0000u) >> 16) | (a8 << 24);
 }
 
+PaintCommand& Painter::AddProgram(ProgramId id, uint32_t resource, Color color) {
+    return NewCommand(static_cast<PaintOp>(id), resource, PackColor(color, opacity_));
+}
+
 void Painter::AddGlyphQuad(uint32_t page, float x, float y, float w, float h,
                            float u0, float v0, float u1, float v1, Color color) {
     if (w <= 0.f || h <= 0.f) return;
@@ -447,12 +634,45 @@ void Painter::AddGlyphQuad(uint32_t page, float x, float y, float w, float h,
     c.p[4] = u0; c.p[5] = v0; c.p[6] = u1; c.p[7] = v1;
 }
 
-// 图像四边形：把纹理铺满 dipRect（DIP → 像素；origin 为滚动偏移）
-void Painter::AddImageQuad(uint32_t texture, const Rect& dipRect, Color color, float) {
+// 图像四边形：把纹理的 srcUvRect 区域铺满 dipRect（DIP → 像素；origin 为滚动偏移）。
+// srcUvRect 为空 → 整幅纹理（uv 0..1）。mask 非空 → 胶囊遮罩（圆头粗线）：
+// 线段两端与半径都是 DIP，发射期转成相对四边形中心的物理像素。
+void Painter::AddImageQuad(uint32_t texture, const Rect& dipRect, Color color, float,
+                           const Rect& srcUvRect, const CapsuleMask& mask) {
     if (dipRect.w <= 0.f || dipRect.h <= 0.f) return;
     PaintCommand& c = NewCommand(PaintOp::Image, texture, PackColor(color, opacity_));
     c.p[0] = dipRect.x; c.p[1] = dipRect.y;
     c.p[2] = dipRect.w; c.p[3] = dipRect.h;
+    if (srcUvRect.w > 0.f && srcUvRect.h > 0.f) {
+        c.p[4] = srcUvRect.x; c.p[5] = srcUvRect.y;
+        c.p[6] = srcUvRect.w; c.p[7] = srcUvRect.h;
+    } else {
+        c.p[4] = 0.f; c.p[5] = 0.f; c.p[6] = 1.f; c.p[7] = 1.f;
+    }
+    // 胶囊遮罩：a/b 绝对 DIP → 存成与矩形同一坐标系（去掉 origin），
+    // 半径是长度，与 origin 无关。
+    c.p[8] = mask.a.x - originDipX_; c.p[9] = mask.a.y - originDipY_;
+    c.p[10] = mask.b.x - originDipX_; c.p[11] = mask.b.y - originDipY_;
+    c.p[12] = mask.r;
+}
+
+// 马赛克四边形：源区域（uv 矩形）按块网格分块，每块取块内 4×4 采样平均色，
+// 铺满 dipRect（DIP → 像素）。blockU/blockV = 块尺寸（uv 单位）—— 块网格
+// 全局对齐（边界落在源的固定网格上），同一笔画的各段之间不错位。
+void Painter::AddMosaicQuad(uint32_t texture, const Rect& dipRect, const Rect& srcUvRect,
+                            float blockU, float blockV, Color color, float,
+                            const CapsuleMask& mask) {
+    if (dipRect.w <= 0.f || dipRect.h <= 0.f) return;
+    if (blockU <= 0.f || blockV <= 0.f) return;
+    PaintCommand& c = NewCommand(PaintOp::Mosaic, texture, PackColor(color, opacity_));
+    c.p[0] = dipRect.x; c.p[1] = dipRect.y;
+    c.p[2] = dipRect.w; c.p[3] = dipRect.h;
+    c.p[4] = srcUvRect.x; c.p[5] = srcUvRect.y;
+    c.p[6] = srcUvRect.w; c.p[7] = srcUvRect.h;
+    c.p[8] = blockU; c.p[9] = blockV;
+    c.p[10] = mask.a.x - originDipX_; c.p[11] = mask.a.y - originDipY_;
+    c.p[12] = mask.b.x - originDipX_; c.p[13] = mask.b.y - originDipY_;
+    c.p[14] = mask.r;
 }
 
 void Painter::AddGradientQuad(uint32_t lutTexture, const Rect& dipRect,
@@ -524,11 +744,25 @@ void Painter::StrokeLine(Vec2 p0, Vec2 p1, Color color, float widthDip, float sc
     p0.y += originDipY_;
     p1.x += originDipX_;
     p1.y += originDipY_;
-    const float x0 = p0.x * scale;
-    const float y0 = p0.y * scale;
-    const float x1 = p1.x * scale;
-    const float y1 = p1.y * scale;
-    const float half = std::max(widthDip * scale, 1.f) * 0.5f;
+    float x0 = p0.x * scale;
+    float y0 = p0.y * scale;
+    float x1 = p1.x * scale;
+    float y1 = p1.y * scale;
+    const float wPx = std::max(widthDip * scale, 1.f);
+    const float half = wPx * 0.5f;
+    // 细轴对齐线（1px 级别）要落在像素中心：背景矩形在发射期已把边界取整到
+    // 整物理像素，若线心停在小数相位，SDF 的 1px 过渡带会跨两行半透明，
+    // 在容器底色（如白底）上露出一条虚边。斜线与粗线保持原样，不做吸附。
+    if (wPx <= 1.5f) {
+        const auto snap = [](float v) { return std::round(v - 0.5f) + 0.5f; };
+        if (std::abs(y1 - y0) < 0.01f) {
+            y0 = y1 = snap(y0);
+            x0 = snap(x0); x1 = snap(x1);
+        } else if (std::abs(x1 - x0) < 0.01f) {
+            x0 = x1 = snap(x0);
+            y0 = snap(y0); y1 = snap(y1);
+        }
+    }
     const float cx = (x0 + x1) * 0.5f;
     const float cy = (y0 + y1) * 0.5f;
     const float hw = std::abs(x1 - x0) * 0.5f + half;
@@ -593,6 +827,133 @@ void Painter::StrokeRoundRect(const Rect& dipRect, float radiusDip, float widthD
     StrokeRoundRect(dipRect, CornerRadii(radiusDip), widthDip, color, scale);
 }
 
+// 三角形（箭头头部）：三点 DIP → 物理像素，顶点相对 quad 中心存放。
+// kind 4 的字段复用：params.xy = v0，params.zw = v1，radii.xy = v2，extra = 描边半宽。
+void Painter::FillTriangle(Vec2 p0, Vec2 p1, Vec2 p2, Color color, float scale) {
+    p0.x += originDipX_; p0.y += originDipY_;
+    p1.x += originDipX_; p1.y += originDipY_;
+    p2.x += originDipX_; p2.y += originDipY_;
+    const float a0 = p0.x * scale, a1 = p0.y * scale;
+    const float b0 = p1.x * scale, b1 = p1.y * scale;
+    const float c0 = p2.x * scale, c1 = p2.y * scale;
+    const float minX = std::min(a0, std::min(b0, c0));
+    const float maxX = std::max(a0, std::max(b0, c0));
+    const float minY = std::min(a1, std::min(b1, c1));
+    const float maxY = std::max(a1, std::max(b1, c1));
+    const float cx = (minX + maxX) * 0.5f;
+    const float cy = (minY + maxY) * 0.5f;
+    const float hw = (maxX - minX) * 0.5f;
+    const float hh = (maxY - minY) * 0.5f;
+    if (hw <= 0.f || hh <= 0.f) return;
+    PushShapeQuad(cx, cy, hw, hh, a0 - cx, a1 - cy, b0 - cx, b1 - cy,
+                  0.f, 0.f, color, 4, CornerRadii{c0 - cx, c1 - cy, 0.f, 0.f});
+}
+
+void Painter::StrokeTriangle(Vec2 p0, Vec2 p1, Vec2 p2, Color color, float widthDip, float scale) {
+    p0.x += originDipX_; p0.y += originDipY_;
+    p1.x += originDipX_; p1.y += originDipY_;
+    p2.x += originDipX_; p2.y += originDipY_;
+    const float a0 = p0.x * scale, a1 = p0.y * scale;
+    const float b0 = p1.x * scale, b1 = p1.y * scale;
+    const float c0 = p2.x * scale, c1 = p2.y * scale;
+    const float minX = std::min(a0, std::min(b0, c0));
+    const float maxX = std::max(a0, std::max(b0, c0));
+    const float minY = std::min(a1, std::min(b1, c1));
+    const float maxY = std::max(a1, std::max(b1, c1));
+    const float cx = (minX + maxX) * 0.5f;
+    const float cy = (minY + maxY) * 0.5f;
+    const float hw = (maxX - minX) * 0.5f;
+    const float hh = (maxY - minY) * 0.5f;
+    if (hw <= 0.f || hh <= 0.f) return;
+    const float half = std::max(widthDip * scale, 1.f) * 0.5f;
+    PushShapeQuad(cx, cy, hw + half, hh + half, a0 - cx, a1 - cy, b0 - cx, b1 - cy,
+                  half, half, color, 4, CornerRadii{c0 - cx, c1 - cy, 0.f, 0.f});
+}
+
+// 通用多边形：顶点转物理像素存进顶点池，指令只记起始下标与包围盒。
+// 半开描边带沿边界向两侧各偏移 halfStroke（与三角形描边同一口径）。
+void Painter::FillPolygon(const Vec2* pts, int count, Color color, float scale) {
+    if (pts == nullptr || count < 3 || count > kMaxPolyVerts) return;
+    const uint32_t start = static_cast<uint32_t>(polyVerts_.size());
+    float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+    for (int i = 0; i < count; ++i) {
+        const float px = (pts[i].x + originDipX_) * scale;
+        const float py = (pts[i].y + originDipY_) * scale;
+        polyVerts_.push_back(Vec2{px, py});
+        if (i == 0) { x0 = x1 = px; y0 = y1 = py; continue; }
+        x0 = std::min(x0, px); y0 = std::min(y0, py);
+        x1 = std::max(x1, px); y1 = std::max(y1, py);
+    }
+    // 退化（所有顶点重合）：SDF 无意义，会在原点留下 2×2 的色块 → 不画。
+    if (x1 <= x0 && y1 <= y0) {
+        polyVerts_.resize(start);
+        return;
+    }
+    PaintCommand& c = NewCommand(PaintOp::Poly, start, PackColor(color, opacity_));
+    c.p[0] = static_cast<float>(count);
+    c.p[1] = 0.f;                                 // 描边半宽（物理像素）
+    c.p[2] = x0; c.p[3] = y0; c.p[4] = x1; c.p[5] = y1;   // 包围盒（物理像素）
+    c.p[6] = (x0 + x1) * 0.5f; c.p[7] = (y0 + y1) * 0.5f; // 中心（物理像素）
+}
+
+void Painter::StrokePolygon(const Vec2* pts, int count, Color color, float widthDip, float scale) {
+    if (pts == nullptr || count < 3 || count > kMaxPolyVerts) return;
+    const float half = std::max(widthDip * scale, 1.f) * 0.5f;
+    const uint32_t start = static_cast<uint32_t>(polyVerts_.size());
+    float x0 = 0.f, y0 = 0.f, x1 = 0.f, y1 = 0.f;
+    for (int i = 0; i < count; ++i) {
+        const float px = (pts[i].x + originDipX_) * scale;
+        const float py = (pts[i].y + originDipY_) * scale;
+        polyVerts_.push_back(Vec2{px, py});
+        if (i == 0) { x0 = x1 = px; y0 = y1 = py; continue; }
+        x0 = std::min(x0, px); y0 = std::min(y0, py);
+        x1 = std::max(x1, px); y1 = std::max(y1, py);
+    }
+    // 退化（所有顶点重合）→ 不画。
+    if (x1 <= x0 && y1 <= y0) {
+        polyVerts_.resize(start);
+        return;
+    }
+    PaintCommand& c = NewCommand(PaintOp::Poly, start, PackColor(color, opacity_));
+    c.p[0] = static_cast<float>(count);
+    c.p[1] = half;                                // 描边半宽（物理像素）
+    // 包围盒含描边外扩（视口剔除用）
+    c.p[2] = x0 - half; c.p[3] = y0 - half; c.p[4] = x1 + half; c.p[5] = y1 + half;
+    c.p[6] = (x0 + x1) * 0.5f; c.p[7] = (y0 + y1) * 0.5f;
+}
+
+// 像素对齐的边框带（CSS border 的内描边语义，用于圆角边框）：
+// 外缘与背景填充同一条 d=0 边界（round 到整物理像素）→ 边框与底色之间不露缝；
+// 内缘与布局的内容盒起点同口径 —— round((盒边 + 边框宽) * scale)；
+// 带宽取四边里最窄的那个物理内缩 → 子项（按钮 hover 背景）压不到边框。
+// 描边中心线落在像素中心 → 该像素覆盖率 1，相邻像素 0，整条边框实心。
+void Painter::StrokeBorderBand(const Rect& dipRect, const CornerRadii& radii, float widthDip,
+                                Color color, float scale) {
+    const float ox0 = std::round((dipRect.x + originDipX_) * scale);
+    const float oy0 = std::round((dipRect.y + originDipY_) * scale);
+    const float ox1 = std::round((dipRect.x + originDipX_ + dipRect.w) * scale);
+    const float oy1 = std::round((dipRect.y + originDipY_ + dipRect.h) * scale);
+    const float w = ox1 - ox0, h = oy1 - oy0;
+    if (w <= 0.f || h <= 0.f) return;
+    const float ix0 = std::round((dipRect.x + originDipX_ + widthDip) * scale);
+    const float iy0 = std::round((dipRect.y + originDipY_ + widthDip) * scale);
+    const float ix1 = std::round((dipRect.x + originDipX_ + dipRect.w - widthDip) * scale);
+    const float iy1 = std::round((dipRect.y + originDipY_ + dipRect.h - widthDip) * scale);
+    float npx = std::min(std::min(ix0 - ox0, ox1 - ix1), std::min(iy0 - oy0, oy1 - iy1));
+    npx = std::max(1.f, npx);
+    if (w <= npx || h <= npx) return;          // 边框比盒子还宽：退化，不画
+    const float half = npx * 0.5f;
+    // 路径盒 = 外盒内缩 npx（带宽铺在外缘内侧），中心与外盒同心
+    const float cx = (ox0 + ox1) * 0.5f, cy = (oy0 + oy1) * 0.5f;
+    const float hw = (w - npx) * 0.5f, hh = (h - npx) * 0.5f;
+    float r[4] = {radii.tl * scale - half, radii.tr * scale - half,
+                  radii.br * scale - half, radii.bl * scale - half};
+    for (int i = 0; i < 4; ++i) if (r[i] < 0.f) r[i] = 0.f;
+    ClampRadii(r, hw * 2.f, hh * 2.f);
+    PushShapeQuad(cx, cy, hw + half, hh + half, hw, hh, 0.f, 0.f, 0.f, half, color, 2,
+                  CornerRadii{r[0], r[1], r[2], r[3]});
+}
+
 // 阴影（box-shadow 子集）：kind 3 = 阴影圆角矩形，halfStroke 复用为 blur 像素。
 // quad 外扩 blur 让衰减带有采样范围；SDF 参数（半 ext / 圆角）仍是元素盒本身。
 void Painter::ShadowRoundRect(const Rect& dipRect, const CornerRadii& radii, float blurDip,
@@ -643,8 +1004,99 @@ void Painter::FillRoundedRect(const Rect& dipRect, float radiusDip, Color color,
 // Device
 // ---------------------------------------------------------------------------
 
+bool Device::EnablePaintProgram(ProgramId id, bool prewarm, String& error) {
+    if (FindProgram(id) == nullptr) {
+        error = L"EnablePaintProgram: program not registered";
+        return false;
+    }
+    enabledPrograms_ |= (uint64_t{1} << id);
+    if (prewarm) return EnsurePaintProgram(id, error);
+    return true;
+}
+
+bool Device::EnsurePaintProgram(ProgramId id, String& error) {
+    if (!HasPaintProgram(id)) {
+        error = L"EnsurePaintProgram: program not enabled";
+        return false;
+    }
+    const PaintProgramDesc* desc = FindProgram(id);
+    if (desc == nullptr) return false;
+    ProgramSlot& slot = programs_[id];
+    if (slot.ready) return true;
+    if (slot.failed) { error = L"paint program already failed"; return false; }
+    if (dev_ == nullptr) { error = L"paint program: device not initialized"; return false; }
+
+    ID3DBlob* vsBlob = nullptr;
+    ID3DBlob* psBlob = nullptr;
+    std::string psSrc = desc->injectUnitClip ? WithUnitClip(desc->ps) : desc->ps;
+    if (!CompileShader(desc->vs, "VSMain", "vs_5_0", &vsBlob, error)) return false;
+    if (!CompileShader(psSrc.c_str(), "PSMain", "ps_5_0", &psBlob, error)) {
+        vsBlob->Release();
+        return false;
+    }
+
+    std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+    elements.reserve(desc->attribs.size());
+    for (const VertexAttrib& a : desc->attribs) {
+        elements.push_back({a.semantic, a.index, AttribDxgi(a.format), 0, a.offset,
+                            D3D11_INPUT_PER_VERTEX_DATA, 0});
+    }
+    HRESULT hr = dev_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                          nullptr, &slot.vs);
+    if (SUCCEEDED(hr))
+        hr = dev_->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()),
+                                     vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(),
+                                     &slot.layout);
+    if (SUCCEEDED(hr))
+        hr = dev_->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(),
+                                     nullptr, &slot.ps);
+    vsBlob->Release();
+    psBlob->Release();
+    if (FAILED(hr)) {
+        error = L"CreatePaintProgram failed";
+        slot.failed = true;
+        return false;
+    }
+
+    if (desc->sampler != ProgramSampler::None) {
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        const D3D11_TEXTURE_ADDRESS_MODE addr =
+            desc->sampler == ProgramSampler::LinearRepeat   ? D3D11_TEXTURE_ADDRESS_WRAP :
+            desc->sampler == ProgramSampler::LinearMirror   ? D3D11_TEXTURE_ADDRESS_MIRROR :
+                                                              D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.AddressU = sd.AddressV = sd.AddressW = addr;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        sd.MaxLOD = D3D11_FLOAT32_MAX;
+        hr = dev_->CreateSamplerState(&sd, &slot.sampler);
+        if (FAILED(hr)) {
+            error = L"CreateSamplerState(paint program) failed";
+            slot.failed = true;
+            return false;
+        }
+    }
+    slot.ready = true;
+    return true;
+}
+
+void Device::BindPaintProgram(ProgramId id) {
+    if (!HasPaintProgram(id)) return;
+    ProgramSlot& slot = programs_[id];
+    if (!slot.ready && !EnsurePaintProgram(id, lastError_)) return;
+    ctx_->IASetInputLayout(slot.layout);
+    ctx_->VSSetShader(slot.vs, nullptr, 0);
+    ctx_->PSSetShader(slot.ps, nullptr, 0);
+    if (slot.sampler != nullptr) ctx_->PSSetSamplers(0, 1, &slot.sampler);
+}
+
 Device::~Device() {
     if (ctx_) ctx_->ClearState();
+    for (ProgramSlot& slot : programs_) {
+        if (slot.vs != nullptr) slot.vs->Release();
+        if (slot.ps != nullptr) slot.ps->Release();
+        if (slot.layout != nullptr) slot.layout->Release();
+        if (slot.sampler != nullptr) slot.sampler->Release();
+    }
     for (ID3D11DeviceChild* res : {reinterpret_cast<ID3D11DeviceChild*>(rtv_),
                                    reinterpret_cast<ID3D11DeviceChild*>(vs_),
                                    reinterpret_cast<ID3D11DeviceChild*>(ps_),
@@ -652,6 +1104,7 @@ Device::~Device() {
                                    reinterpret_cast<ID3D11DeviceChild*>(vb_),
                                    reinterpret_cast<ID3D11DeviceChild*>(ib_),
                                    reinterpret_cast<ID3D11DeviceChild*>(cb_),
+                                   reinterpret_cast<ID3D11DeviceChild*>(cbClip_),
                                    reinterpret_cast<ID3D11DeviceChild*>(blend_),
                                    reinterpret_cast<ID3D11DeviceChild*>(blendGlyph_),
                                    reinterpret_cast<ID3D11DeviceChild*>(raster_),
@@ -662,8 +1115,6 @@ Device::~Device() {
                                    reinterpret_cast<ID3D11DeviceChild*>(vsS_),
                                    reinterpret_cast<ID3D11DeviceChild*>(psS_),
                                    reinterpret_cast<ID3D11DeviceChild*>(layoutS_),
-                                   reinterpret_cast<ID3D11DeviceChild*>(psI_),
-                                   reinterpret_cast<ID3D11DeviceChild*>(samplerI_),
                                    reinterpret_cast<ID3D11DeviceChild*>(vsGrad_),
                                    reinterpret_cast<ID3D11DeviceChild*>(psGrad_),
                                    reinterpret_cast<ID3D11DeviceChild*>(layoutGrad_),
@@ -680,6 +1131,7 @@ Device::~Device() {
         if (t.tex != nullptr) t.tex->Release();
         if (t.srv != nullptr) t.srv->Release();
     }
+    ReleaseOffscreen();
     // visual 持有交换链的引用，先释放视觉树再释放交换链
     if (dcompVisual_ != nullptr) dcompVisual_->Release();
     if (dcompTarget_ != nullptr) dcompTarget_->Release();
@@ -769,7 +1221,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psBlob = nullptr;
-    if (!CompileShader(kPS, "PSMain", "ps_5_0", &psBlob, error)) return false;
+    if (!CompileShader(kPS.c_str(), "PSMain", "ps_5_0", &psBlob, error)) return false;
     hr = dev_->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &ps_);
     psBlob->Release();
     if (FAILED(hr)) {
@@ -797,7 +1249,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psGBlob = nullptr;
-    if (!CompileShader(kPSG, "PSMain", "ps_5_0", &psGBlob, error)) return false;
+    if (!CompileShader(kPSG.c_str(), "PSMain", "ps_5_0", &psGBlob, error)) return false;
     hr = dev_->CreatePixelShader(psGBlob->GetBufferPointer(), psGBlob->GetBufferSize(), nullptr, &psG_);
     psGBlob->Release();
     if (FAILED(hr)) {
@@ -841,7 +1293,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psSBlob = nullptr;
-    if (!CompileShader(kPSS, "PSMain", "ps_5_0", &psSBlob, error)) return false;
+    if (!CompileShader(kPSS.c_str(), "PSMain", "ps_5_0", &psSBlob, error)) return false;
     hr = dev_->CreatePixelShader(psSBlob->GetBufferPointer(), psSBlob->GetBufferSize(), nullptr, &psS_);
     psSBlob->Release();
     if (FAILED(hr)) {
@@ -849,28 +1301,6 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
         return false;
     }
 
-    // 图像管线（彩色纹理采样批）：顶点格式同字形批 → 复用 vsG_/layoutG_，
-    // 只需新的 PS（彩色纹理）与线性采样器（图像常被缩放绘制）
-    ID3DBlob* psIBlob = nullptr;
-    if (!CompileShader(kPSI, "PSMain", "ps_5_0", &psIBlob, error)) return false;
-    hr = dev_->CreatePixelShader(psIBlob->GetBufferPointer(), psIBlob->GetBufferSize(), nullptr, &psI_);
-    psIBlob->Release();
-    if (FAILED(hr)) {
-        error = L"CreatePixelShader(image) failed";
-        return false;
-    }
-
-    D3D11_SAMPLER_DESC sdi{};
-    // 线性：图像绘制尺寸常与像素尺寸不等（布局拉伸 / DPI 换算），双线性避免锯齿
-    sdi.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sdi.AddressU = sdi.AddressV = sdi.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    sdi.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    sdi.MaxLOD = D3D11_FLOAT32_MAX;
-    hr = dev_->CreateSamplerState(&sdi, &samplerI_);
-    if (FAILED(hr)) {
-        error = L"CreateSamplerState(image) failed";
-        return false;
-    }
 
     // 渐变管线（LUT 采样 + 圆角矩形 SDF）：独立顶点格式 GradientVertex
     ID3DBlob* vsGradBlob = nullptr;
@@ -896,7 +1326,7 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     }
 
     ID3DBlob* psGradBlob = nullptr;
-    if (!CompileShader(kPSGrad, "PSMain", "ps_5_0", &psGradBlob, error)) return false;
+    if (!CompileShader(kPSGrad.c_str(), "PSMain", "ps_5_0", &psGradBlob, error)) return false;
     hr = dev_->CreatePixelShader(psGradBlob->GetBufferPointer(), psGradBlob->GetBufferSize(),
                                  nullptr, &psGrad_);
     psGradBlob->Release();
@@ -934,6 +1364,16 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
     hr = dev_->CreateBuffer(&cbd, nullptr, &cb_);
     if (FAILED(hr)) {
         error = L"CreateBuffer(cb) failed";
+        return false;
+    }
+
+    D3D11_BUFFER_DESC clipCbd{};
+    clipCbd.ByteWidth = sizeof(UnitClipCb);
+    clipCbd.Usage = D3D11_USAGE_DEFAULT;
+    clipCbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    hr = dev_->CreateBuffer(&clipCbd, nullptr, &cbClip_);
+    if (FAILED(hr)) {
+        error = L"CreateBuffer(cbClip) failed";
         return false;
     }
 
@@ -1019,6 +1459,11 @@ bool Device::CreateSizeDependent(const Vec2& clientPx, String& error) {
     }
     width_ = clientPx.x;
     height_ = clientPx.y;
+    // PerFrame 常量里的 g_rtSize = 当前渲染目标的尺寸（顶点着色器用它做 NDC 映射）。
+    // 这里记住已写入的值，RenderToTarget 只在目标尺寸变化时再刷新一次
+    // （离屏目标与交换链尺寸不同 → 切换目标时必须同步改，否则整幅画歪）。
+    cbW_ = width_;
+    cbH_ = height_;
     const float rt[4] = {width_, height_, 0.f, 0.f};
     ctx_->UpdateSubresource(cb_, 0, nullptr, rt, 0, 0);
     return true;
@@ -1048,8 +1493,9 @@ void Device::EnsureVertexBuffer(uint32_t vertexCount) {
     }
     while (vbCapacity_ < vertexCount) vbCapacity_ = vbCapacity_ == 0 ? 4096 : vbCapacity_ * 2;
     D3D11_BUFFER_DESC bd{};
-    // 三批共用一块动态 VB，容量按最大顶点尺寸（形状批 48B）预留
-    bd.ByteWidth = vbCapacity_ * sizeof(ShapeVertex);
+    // 多批共用一块动态 VB，容量按最大顶点尺寸预留（多边形批 92B 最大）——
+    // 按小的算会让多边形批的顶点写越界。
+    bd.ByteWidth = vbCapacity_ * sizeof(PolyVertex);
     bd.Usage = D3D11_USAGE_DYNAMIC;
     bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1057,31 +1503,45 @@ void Device::EnsureVertexBuffer(uint32_t vertexCount) {
 }
 
 void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
-    if (rtv_ == nullptr) return;
+    RenderToTarget(units, unitCount, scale, rtv_, width_, height_,
+                   transparent_ ? 0.f : 1.f);
+}
+
+// 发射 + 提交到指定渲染目标。窗口路径（交换链）与离屏路径共用这一份代码：
+// 只有 RTV / viewport / 清屏 alpha 三个参数不同，其余（指令 → 顶点 → 段 →
+// DrawIndexed）完全一致 —— 故离屏产物与屏幕画面天然同源。
+bool Device::RenderToTarget(const DrawUnit* units, uint32_t unitCount, float scale,
+                             ID3D11RenderTargetView* rtv, float rtW, float rtH, float clearAlpha) {
+    if (rtv == nullptr || rtW <= 0.f || rtH <= 0.f) return false;
+    // PerFrame 的 g_rtSize 必须与**当前渲染目标**一致（顶点着色器按它做 NDC 映射）。
+    // 离屏目标尺寸与交换链不同 → 切换目标时刷新一次；窗口路径尺寸不变则不刷新。
+    if (cbW_ != rtW || cbH_ != rtH) {
+        const float rt[4] = { rtW, rtH, 0.f, 0.f };
+        ctx_->UpdateSubresource(cb_, 0, nullptr, rt, 0, 0);
+        cbW_ = rtW;
+        cbH_ = rtH;
+    }
     // transparent 窗口清成全透明，DWM 按视觉树的 alpha 与桌面合成；
     // 普通窗口仍用原来的不透明黑底，视觉不变。
-    const float kClear[4] = {0.f, 0.f, 0.f, transparent_ ? 0.f : 1.f};
-    ctx_->ClearRenderTargetView(rtv_, kClear);
-    if (units == nullptr || unitCount == 0) return;
+    const float kClear[4] = {0.f, 0.f, 0.f, clearAlpha};
+    ctx_->ClearRenderTargetView(rtv, kClear);
+    if (units == nullptr || unitCount == 0) return true;
 
     // 每条指令 = 一个 quad；VB 按段顺序线性排布（段内 stride 一致）
     uint32_t totalVerts = 0;
     for (uint32_t i = 0; i < unitCount; ++i)
         totalVerts += static_cast<uint32_t>(units[i].painter->Commands().size()) * 4;
-    if (totalVerts == 0) return;
+    if (totalVerts == 0) return true;
 
     EnsureVertexBuffer(totalVerts);
-    if (vb_ == nullptr) return;
+    if (vb_ == nullptr) return false;
 
     segments_.clear();
     unitFirstSeg_.clear();
     D3D11_MAPPED_SUBRESOURCE m{};
-    if (FAILED(ctx_->Map(vb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    if (FAILED(ctx_->Map(vb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
     auto* dst = static_cast<uint8_t*>(m.pData);
     uint32_t written = 0;   // 已写入字节数；各段 quad 字节数均为 16 的倍数 → 写入地址对齐
-    constexpr uint32_t kQuadBytes[5] = {4 * sizeof(Vertex), 4 * sizeof(GlyphVertex),
-                                        4 * sizeof(ShapeVertex), 4 * sizeof(GlyphVertex),
-                                        4 * sizeof(GradientVertex)};
     constexpr float kSx[4] = {-1.f, 1.f, 1.f, -1.f};
     constexpr float kSy[4] = {-1.f, -1.f, 1.f, 1.f};
 
@@ -1091,6 +1551,15 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
         const Painter& p = *units[u].painter;
         const Rect& unitClip = units[u].clipPx;
         for (const PaintCommand& c : p.Commands()) {
+            // 运行时程序：动态 op 直接用 id 查表；内建 3/5/6 走映射表（UI 层
+            // dui::Image 等元素仍发内建指令）。未启用 → 跳过，且绝不编译 shader。
+            const ProgramId pid = ProgramOfOp(c.op);
+            const bool useProgram = pid != kInvalidProgram;
+            const bool needsProgram = c.op >= kFirstPaintProgram ||
+                c.op == static_cast<uint32_t>(PaintOp::Image) ||
+                c.op == static_cast<uint32_t>(PaintOp::Mosaic) ||
+                c.op == static_cast<uint32_t>(PaintOp::Poly);
+            if (needsProgram && (!useProgram || !HasPaintProgram(pid))) continue;
             const PaintState& st = p.States()[c.state];
             const float opx = st.originDipX * scale, opy = st.originDipY * scale;
             // E = Translate(originPx) · xform(px) · Translate(−originPx)：
@@ -1109,7 +1578,13 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
             };
 
             uint8_t* out = dst + written;
-            if (c.op == static_cast<uint32_t>(PaintOp::Rect)) {
+            if (useProgram) {
+                // 业务回调只写 4 个顶点到 out；DUI 负责 stride、段合并和 DrawCall。
+                const PaintProgramDesc& prog = g_programs[pid]->desc;
+                EmitContext ctx{c, st, scale, Vec2{opx, opy}, eff, out, g_stride[pid],
+                                &p.PolyVerts()};
+                prog.emit(ctx);
+            } else if (c.op == static_cast<uint32_t>(PaintOp::Rect)) {
                 // 与 ShadowRoundRect 同规则：边界取整到整数物理像素，背景与投影
                 // 共用同一条 d=0 边界，四边采样相位一致。
                 const float x0 = std::round((c.p[0] + st.originDipX) * scale);
@@ -1149,14 +1624,49 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
                     v[i] = GlyphVertex{q.x, q.y, us[i], vs[i], c.color};
                 }
             } else if (c.op == static_cast<uint32_t>(PaintOp::Image)) {
+                // 独立顶点格式：位置 + 源 uv + 局部坐标 + 胶囊遮罩
                 const float x = (c.p[0] + st.originDipX) * scale;
                 const float y = (c.p[1] + st.originDipY) * scale;
                 const float w = c.p[2] * scale, h = c.p[3] * scale;
-                GlyphVertex* v = reinterpret_cast<GlyphVertex*>(out);
+                const float hw = w * 0.5f, hh = h * 0.5f;
+                const float u0 = c.p[4], v0 = c.p[5], du = c.p[6], dv = c.p[7];
+                // 胶囊遮罩：线段两端相对 quad 中心（物理像素）
+                const float cxDip = c.p[0] + c.p[2] * 0.5f;
+                const float cyDip = c.p[1] + c.p[3] * 0.5f;
+                const float cax = (c.p[8] - cxDip) * scale, cay = (c.p[9] - cyDip) * scale;
+                const float cbx = (c.p[10] - cxDip) * scale, cby = (c.p[11] - cyDip) * scale;
+                const float mr = c.p[12] * scale;
+                ImageVertex* v = reinterpret_cast<ImageVertex*>(out);
                 for (int i = 0; i < 4; ++i) {
                     const Vec2 q = Xf(x + (kSx[i] < 0.f ? 0.f : w), y + (kSy[i] < 0.f ? 0.f : h));
-                    v[i] = GlyphVertex{q.x, q.y, kSx[i] < 0.f ? 0.f : 1.f,
-                                       kSy[i] < 0.f ? 0.f : 1.f, c.color};
+                    v[i] = ImageVertex{q.x, q.y,
+                                       kSx[i] < 0.f ? u0 : u0 + du,
+                                       kSy[i] < 0.f ? v0 : v0 + dv,
+                                       kSx[i] * hw, kSy[i] * hh,
+                                       cax, cay, cbx, cby, mr, c.color};
+                }
+            } else if (c.op == static_cast<uint32_t>(PaintOp::Mosaic)) {
+                // 位置 + 目标矩形内归一化位置 + 局部坐标 + 源 uv 矩形
+                // + 块尺寸（uv）+ 胶囊遮罩
+                const float x = (c.p[0] + st.originDipX) * scale;
+                const float y = (c.p[1] + st.originDipY) * scale;
+                const float w = c.p[2] * scale, h = c.p[3] * scale;
+                const float hw = w * 0.5f, hh = h * 0.5f;
+                const float cxDip = c.p[0] + c.p[2] * 0.5f;
+                const float cyDip = c.p[1] + c.p[3] * 0.5f;
+                const float cax = (c.p[10] - cxDip) * scale, cay = (c.p[11] - cyDip) * scale;
+                const float cbx = (c.p[12] - cxDip) * scale, cby = (c.p[13] - cyDip) * scale;
+                const float mr = c.p[14] * scale;
+                MosaicVertex* v = reinterpret_cast<MosaicVertex*>(out);
+                for (int i = 0; i < 4; ++i) {
+                    const Vec2 q = Xf(x + (kSx[i] < 0.f ? 0.f : w), y + (kSy[i] < 0.f ? 0.f : h));
+                    v[i] = MosaicVertex{q.x, q.y,
+                                        kSx[i] < 0.f ? 0.f : 1.f,
+                                        kSy[i] < 0.f ? 0.f : 1.f,
+                                        kSx[i] * hw, kSy[i] * hh,
+                                        c.p[4], c.p[5], c.p[6], c.p[7],
+                                        c.p[8], c.p[9],
+                                        cax, cay, cbx, cby, mr, c.color};
                 }
             } else if (c.op == static_cast<uint32_t>(PaintOp::Gradient)) {
                 const float x0 = std::round((c.p[0] + st.originDipX) * scale);
@@ -1188,6 +1698,37 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
                                           kSx[i] * qhw, kSy[i] * qhh, hw, hh,
                                           rr[0], rr[1], rr[2], rr[3], c.color};
                 }
+            } else if (c.op == static_cast<uint32_t>(PaintOp::Poly)) {
+                // 通用多边形：顶点取自 Painter 的多边形池（物理像素），按中心相对化。
+                // quad = 包围盒（含描边外扩）再外扩 1 像素 → 容下 SDF 的 1 像素 AA 过渡带。
+                const int n = static_cast<int>(c.p[0] + 0.5f);
+                const std::vector<Vec2>& pool = p.PolyVerts();
+                const uint32_t base = c.resource;
+                if (n < 3 || n > kMaxPolyVerts ||
+                    base + static_cast<uint32_t>(n) > pool.size()) continue;
+                const float cx = c.p[6], cy = c.p[7];
+                const float qhw = (c.p[4] - c.p[2]) * 0.5f + 1.f;
+                const float qhh = (c.p[5] - c.p[3]) * 0.5f + 1.f;
+                float vv[16] = {};   // 8 个顶点 × 2 分量（相对中心）
+                for (int k = 0; k < n; ++k) {
+                    vv[k * 2] = pool[base + k].x - cx;
+                    vv[k * 2 + 1] = pool[base + k].y - cy;
+                }
+                PolyVertex* v = reinterpret_cast<PolyVertex*>(out);
+                for (int i = 0; i < 4; ++i) {
+                    const Vec2 q = Xf(cx + kSx[i] * qhw, cy + kSy[i] * qhh);
+                    PolyVertex pv{};
+                    pv.x = q.x; pv.y = q.y;
+                    pv.lx = kSx[i] * qhw; pv.ly = kSy[i] * qhh;
+                    pv.v0x = vv[0];  pv.v0y = vv[1];  pv.v0z = vv[2];  pv.v0w = vv[3];
+                    pv.v1x = vv[4];  pv.v1y = vv[5];  pv.v1z = vv[6];  pv.v1w = vv[7];
+                    pv.v2x = vv[8];  pv.v2y = vv[9];  pv.v2z = vv[10]; pv.v2w = vv[11];
+                    pv.v3x = vv[12]; pv.v3y = vv[13]; pv.v3z = vv[14]; pv.v3w = vv[15];
+                    pv.halfStroke = c.p[1];
+                    pv.count = static_cast<float>(n);
+                    pv.color = c.color;
+                    v[i] = pv;
+                }
             } else {   // Shape：参数已含 origin 的物理像素，局部 SDF 字段不施加变换
                 const float cx = c.p[0], cy = c.p[1], hw = c.p[2], hh = c.p[3];
                 ShapeVertex* v = reinterpret_cast<ShapeVertex*>(out);
@@ -1211,7 +1752,7 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
             } else {
                 segments_.push_back(EmittedSegment{written, 1, c.op, c.resource});
             }
-            written += kQuadBytes[c.op];
+            written += g_quadBytes[useProgram ? pid : c.op];
         }
     }
     unitFirstSeg_.push_back(static_cast<uint32_t>(segments_.size()));
@@ -1219,30 +1760,42 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
 
     constexpr D3D11_VIEWPORT kVp{0.f, 0.f, 0.f, 0.f, 0.f, 1.f};
     D3D11_VIEWPORT vp = kVp;
-    vp.Width = width_;
-    vp.Height = height_;
+    vp.Width = rtW;
+    vp.Height = rtH;
 
     ctx_->IASetIndexBuffer(ib_, DXGI_FORMAT_R32_UINT, 0);
     ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx_->VSSetConstantBuffers(0, 1, &cb_);
     ctx_->RSSetState(raster_);
     ctx_->RSSetViewports(1, &vp);
-    ctx_->OMSetRenderTargets(1, &rtv_, nullptr);
+    ctx_->OMSetRenderTargets(1, &rtv, nullptr);
     ctx_->OMSetBlendState(blend_, nullptr, 0xFFFFFFFFu);
 
     // 按段提交：段顺序 = 指令顺序，故单元内严格 painter's algorithm。
     // IB 是 0-based 局部 quad 索引，每段把 VB 绑到自身字节起点 →
     // StartIndexLocation = 0 / BaseVertexLocation = 0，不再需要负 base。
     ID3D11Buffer* vb = vb_;
-    constexpr UINT kStride[5] = {static_cast<UINT>(sizeof(Vertex)),
-                                 static_cast<UINT>(sizeof(GlyphVertex)),
-                                 static_cast<UINT>(sizeof(ShapeVertex)),
-                                 static_cast<UINT>(sizeof(GlyphVertex)),
-                                 static_cast<UINT>(sizeof(GradientVertex))};
     uint32_t lastOp = 0xFFFFFFFFu, lastRes = 0xFFFFFFFFu;
     for (uint32_t u = 0; u < unitCount; ++u) {
         const uint32_t first = unitFirstSeg_[u], last = unitFirstSeg_[u + 1];
         if (first == last) continue;
+
+        // per-unit 圆角裁剪：scissor 仍负责轴对齐边界，这里补 SDF 圆角覆盖率。
+        UnitClipCb clip{};
+        const ClipShape& shape = units[u].clipShape;
+        if (shape.enabled && shape.halfW > 0.f && shape.halfH > 0.f) {
+            clip.rect[0] = shape.centerX;
+            clip.rect[1] = shape.centerY;
+            clip.rect[2] = shape.halfW;
+            clip.rect[3] = shape.halfH;
+            clip.radii[0] = shape.r0;
+            clip.radii[1] = shape.r1;
+            clip.radii[2] = shape.r2;
+            clip.radii[3] = shape.r3;
+            clip.enabled[0] = 1.f;
+        }
+        ctx_->UpdateSubresource(cbClip_, 0, nullptr, &clip, 0, 0);
+        ctx_->PSSetConstantBuffers(1, 1, &cbClip_);
 
         // 裁剪（scissor）：滚动容器的内容裁到视口内；空矩形表示整单元不画
         const Rect& c = units[u].clipPx;
@@ -1261,6 +1814,11 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
 
         for (uint32_t s = first; s < last; ++s) {
             const EmittedSegment& seg = segments_[s];
+            // 运行时程序：未启用 = 不编译、不绘制；首次使用才 Ensure（失败记忆）
+            const ProgramId pid = ProgramOfOp(seg.op);
+            const bool useProgram = pid != kInvalidProgram;
+            const PaintProgramDesc* progDesc = useProgram ? &g_programs[pid]->desc : nullptr;
+            if (progDesc != nullptr && !EnsurePaintProgram(pid, lastError_)) continue;
             if (seg.op != lastOp) {
                 switch (seg.op) {
                 case 0:   // Rect
@@ -1279,50 +1837,145 @@ void Device::Render(const DrawUnit* units, uint32_t unitCount, float scale) {
                     ctx_->VSSetShader(vsS_, nullptr, 0);
                     ctx_->PSSetShader(psS_, nullptr, 0);
                     break;
-                case 3:   // Image：顶点格式同字形批，复用 vsG_/layoutG_
-                    ctx_->IASetInputLayout(layoutG_);
-                    ctx_->VSSetShader(vsG_, nullptr, 0);
-                    ctx_->PSSetShader(psI_, nullptr, 0);
-                    ctx_->PSSetSamplers(0, 1, &samplerI_);
-                    break;
-                default:  // Gradient：LUT 采样 + SDF 裁形
+                case 4:   // Gradient：LUT 采样 + SDF 裁形
                     ctx_->IASetInputLayout(layoutGrad_);
                     ctx_->VSSetShader(vsGrad_, nullptr, 0);
                     ctx_->PSSetShader(psGrad_, nullptr, 0);
                     break;
+                default:  // 运行时程序（含映射后的内建 3/5/6）
+                    if (useProgram) BindPaintProgram(pid);
+                    break;
                 }
-                // 字形批走 dual-source 混合（逐通道覆盖率），其余照旧预乘 alpha
-                ID3D11BlendState* bs =
-                    (seg.op == 1 && blendGlyph_ != nullptr) ? blendGlyph_ : blend_;
+                // 字形批走 dual-source 混合；程序描述里的 blend 优先。
+                ID3D11BlendState* bs = blend_;
+                if (progDesc != nullptr) {
+                    if (progDesc->blend == ProgramBlend::Opaque) bs = nullptr;
+                    else if (progDesc->blend == ProgramBlend::DualSource)
+                        bs = blendGlyph_ != nullptr ? blendGlyph_ : blend_;
+                } else if (seg.op == 1 && blendGlyph_ != nullptr) {
+                    bs = blendGlyph_;
+                }
                 ctx_->OMSetBlendState(bs, nullptr, 0xFFFFFFFFu);
                 lastOp = seg.op;
                 lastRes = 0xFFFFFFFFu;
             }
             // 跨图集页 / 跨纹理 / 跨 spread 才切换 SRV 与 sampler
-            if (seg.op == 1 || seg.op == 3 || seg.op == 4) {
-                if (seg.resource != lastRes) {
-                    ID3D11ShaderResourceView* srv;
-                    if (seg.op == 1) {
-                        srv = FindGlyphSrv(seg.resource);
-                    } else {
-                        const uint32_t texId = seg.op == 4 ? (seg.resource & 0x00FFFFFFu) : seg.resource;
-                        srv = FindImageSrv(texId);
-                        if (srv != nullptr && seg.op == 4) {
-                            const uint8_t spread = static_cast<uint8_t>(seg.resource >> 24);
-                            ctx_->PSSetSamplers(0, 1, &samplerGrad_[spread > 2 ? 0 : spread]);
-                        }
+            const bool needsTexture = seg.op == static_cast<uint32_t>(PaintOp::Glyph) ||
+                seg.op == static_cast<uint32_t>(PaintOp::Gradient) ||
+                (progDesc != nullptr && progDesc->usesTexture);
+            if (needsTexture && seg.resource != lastRes) {
+                ID3D11ShaderResourceView* srv;
+                if (seg.op == static_cast<uint32_t>(PaintOp::Glyph)) {
+                    srv = FindGlyphSrv(seg.resource);
+                } else {
+                    const bool gradient = seg.op == static_cast<uint32_t>(PaintOp::Gradient);
+                    const uint32_t texId = gradient ? (seg.resource & 0x00FFFFFFu) : seg.resource;
+                    srv = FindImageSrv(texId);
+                    if (srv != nullptr && gradient) {
+                        const uint8_t spread = static_cast<uint8_t>(seg.resource >> 24);
+                        ctx_->PSSetSamplers(0, 1, &samplerGrad_[spread > 2 ? 0 : spread]);
                     }
-                    if (srv == nullptr) continue;
-                    ctx_->PSSetShaderResources(0, 1, &srv);
-                    lastRes = seg.resource;
                 }
+                if (srv == nullptr) continue;
+                ctx_->PSSetShaderResources(0, 1, &srv);
+                lastRes = seg.resource;
             }
             UINT off = seg.byteStart;
-            UINT stride = kStride[seg.op];
+            UINT stride = g_stride[useProgram ? pid : seg.op];
             ctx_->IASetVertexBuffers(0, 1, &vb, &stride, &off);
             ctx_->DrawIndexed(seg.quadCount * 6, 0, 0);
         }
     }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 离屏渲染（导出 / 离屏合成）
+// ---------------------------------------------------------------------------
+
+void Device::ReleaseOffscreen() {
+    if (offscreenStaging_ != nullptr) { offscreenStaging_->Release(); offscreenStaging_ = nullptr; }
+    if (offscreenRtv_ != nullptr) { offscreenRtv_->Release(); offscreenRtv_ = nullptr; }
+    if (offscreenTex_ != nullptr) { offscreenTex_->Release(); offscreenTex_ = nullptr; }
+    offscreenW_ = 0;
+    offscreenH_ = 0;
+}
+
+// 离屏 RT + staging（按尺寸缓存复用）。格式与交换链一致（B8G8R8A8_UNORM），
+// 单采样 —— CopyResource 要求源 USAGE_DEFAULT、目标 USAGE_STAGING + CPU_READ。
+bool Device::EnsureOffscreen(uint32_t w, uint32_t h) {
+    if (w == 0 || h == 0) return false;
+    if (offscreenTex_ != nullptr && offscreenW_ == w && offscreenH_ == h) return true;
+    ReleaseOffscreen();
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    HRESULT hr = dev_->CreateTexture2D(&td, nullptr, &offscreenTex_);
+    if (FAILED(hr)) return false;
+    hr = dev_->CreateRenderTargetView(offscreenTex_, nullptr, &offscreenRtv_);
+    if (FAILED(hr)) { ReleaseOffscreen(); return false; }
+
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0;
+    hr = dev_->CreateTexture2D(&sd, nullptr, &offscreenStaging_);
+    if (FAILED(hr)) { ReleaseOffscreen(); return false; }
+    offscreenW_ = w;
+    offscreenH_ = h;
+    return true;
+}
+
+// 把绘制单元渲染到离屏 RT 并读回 BGRA8（straight alpha、顶向下、stride = w*4）。
+// 渲染本身复用窗口路径的 RenderToTarget → 产物与屏幕画面同源。
+bool Device::RenderToTexture(const DrawUnit* units, uint32_t unitCount, float scale,
+                              uint32_t w, uint32_t h, std::vector<uint8_t>& outBgra) {
+    if (dev_ == nullptr || ctx_ == nullptr) return false;
+    if (!EnsureOffscreen(w, h)) return false;
+    if (!RenderToTarget(units, unitCount, scale, offscreenRtv_, float(w), float(h), 1.f)) return false;
+
+    // GPU 纹理不能直接 Map：先拷到 staging（USAGE_STAGING + CPU_READ）。
+    ctx_->CopyResource(offscreenStaging_, offscreenTex_);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(ctx_->Map(offscreenStaging_, 0, D3D11_MAP_READ, 0, &m))) return false;
+
+    const size_t rowBytes = static_cast<size_t>(w) * 4;
+    outBgra.resize(rowBytes * h);
+    const uint8_t* src = static_cast<const uint8_t*>(m.pData);
+    for (uint32_t y = 0; y < h; ++y) {
+        // D3D11 的纹理内存是**顶向下**（视口原点在左上，NDC +1 落在内存第 0 行）
+        // → 读回的行序与业务约定一致，直接顺序拷贝即可（自测 probe 已验证）。
+        const uint8_t* s = src + static_cast<size_t>(m.RowPitch) * y;
+        uint8_t* d = outBgra.data() + rowBytes * y;
+        std::memcpy(d, s, rowBytes);
+        // 混合是预乘（PS 内完成 straight→预乘）→ 读回是预乘值。
+        // alpha = 255 的整行（不透明底图）原样保留；否则反预乘回 straight。
+        bool opaque = true;
+        for (uint32_t x = 0; x < w; ++x) {
+            if (d[x * 4 + 3] != 255) { opaque = false; break; }
+        }
+        if (opaque) continue;
+        for (uint32_t x = 0; x < w; ++x) {
+            uint8_t* p = d + x * 4;
+            const uint32_t a = p[3];
+            if (a == 255) continue;
+            if (a == 0) { p[0] = p[1] = p[2] = 0; continue; }
+            for (int c = 0; c < 3; ++c) {
+                const uint32_t v = (static_cast<uint32_t>(p[c]) * 255u + a / 2u) / a;
+                p[c] = static_cast<uint8_t>(v > 255u ? 255u : v);
+            }
+        }
+    }
+    ctx_->Unmap(offscreenStaging_, 0);
+    return true;
 }
 
 ID3D11ShaderResourceView* Device::FindGlyphSrv(uint32_t id) {

@@ -82,9 +82,8 @@ using  StringId  = uint32_t;                    // 驻留字符串（字体族�
 | --- | --- | --- | --- | --- | --- | --- |
 | `padding` | Thickness | ✗ | Layout | ✓ | 0 | |
 | `margin` | Thickness | ✗ | Layout | ✓ | 0 | 运行时已接入；`Style::Margin(float)` / `Margin(Thickness)`；作为**外边距盒**参与父布局占位，`Bounds()` 仍是元素盒；不做塌陷（04-Layout §3/§7-1） |
-| `width` / `height` | Length | ✗ | Layout | ✓ | Auto | measure 缓存键；**`Text` 的换行宽（M5.59）**：显式 `width` 优先 —— 内容排版宽 = `width` − padding − (border-box 的边框)，再与父给的内容可用宽取小；否则用父给的内容可用宽。此前 `Text` 一律按父可用宽排版 → 设了 `width` 也不折行、文本溢出元素盒（`TextBox` 多行早有"显式 Width 优先"的同款做法） |
+| `width` / `height` | Length | ✗ | Layout | ✓ | Auto | measure 缓存键；**`Text` 的换行宽（M5.59）**：显式 `width` 优先 —— 内容排版宽 = `width` − 边框 − padding，再与父给的内容可用宽取小；否则用父给的内容可用宽。此前 `Text` 一律按父可用宽排版 → 设了 `width` 也不折行、文本溢出元素盒（`TextBox` 多行早有"显式 Width 优先"的同款做法） |
 | `minWidth` / `maxWidth` / `minHeight` / `maxHeight` | Length | ✗ | Layout | ✓ | Auto | **已落地**（M5.52 补齐高度向）：在测量期夹紧元素盒尺寸 |
-| `boxSizing` | Enum（`dui::BoxSizing`） | ✗ | Layout | ✗ | PaddingBox | **已落地（M5.58）**：`PaddingBox`（默认）= 宽高含内边距、不含边框 —— 边框是**内描边**，画在盒内缘但**不占布局空间**（与内容重叠，这是框架的既有语义，保持不变）；`BorderBox` = 宽高含内边距**与边框** → 边框占盒内空间，内容区 = 盒 − 内边距 − 边框（等价 CSS `box-sizing: border-box` 的效果）。命名与 CSS 的 `content-box` 不同：框架的 `width` 一贯是"含内边距的盒宽"，故默认档叫 `PaddingBox`；`BorderBox` 才是 CSS 那个"宽高含边框" |
 
 ### 4.3 背景与装饰
 
@@ -93,7 +92,7 @@ using  StringId  = uint32_t;                    // 驻留字符串（字体族�
 | `backgroundColor` | Color / LinearGradient | ✗ | Paint | 渐变✗ / 纯色✓ | 透明 | **已落地（M5.89）**：`Background(LinearGradient)` 为变长声明（CSS linear-gradient 语义：CSS 角度 + 色标 + Pad/Reflect/Repeat），按色标内容缓存 LUT，走独立渐变管线（LUT 采样 + 圆角 SDF）；与纯色互斥。图片背景仍列 P2 |
 | `opacity` | Float | ✗ | Paint | ✓ | 1.0 | **已落地（M5.67）**：作用于**整棵子树**（CSS `opacity` 语义）—— 父元素淡出时文字与子元素一起淡出。绘制层由 `Painter` 承载"累计不透明度"（祖先链乘积），所有带色指令统一预乘；`Collector` 沿树累乘传递 |
 | `cornerRadius` | CornerRadii | ✗ | Paint | ✓ | 0 | **已落地**：四角独立圆角（CSS `border-radius` 顺序：左上/右上/右下/左下）。`Style::CornerRadius(float)` = 四角同值；`Style::CornerRadius(CornerRadii)` = 四角独立。绘制走 Graphics 的逐角 SDF；相邻两角半径之和超出该边长时按 CSS 规则同比例缩小全部半径；每角半径夹到 `min(w,h)/2`（超出则圆弧中心跑到盒外，SDF 不再是真实距离） |
-| `borderWidth` | Thickness（四边） | ✗ | Paint | ✓ | 0 | **已落地（M5.57）**：实线 / 虚线 / 点线、`borderStyle` 可选；**分边宽度**（`Style::BorderWidth(float)` = 四边同值，`Style::BorderWidth(Thickness)` = 左/上/右/下独立，顺序同 `Thickness`）。**内描边**（画在盒内缘）。等宽时走单个圆角矩形描边（圆角精确）；分边时四条边各自成带、角部按直角对接（不做 CSS 斜接），**分边时圆角不生效**。要边框占盒（挤压内容）需配 `boxSizing: border-box` |
+| `borderWidth` | Thickness（四边） | ✗ | **Layout + Paint** | ✓（每帧重排） | 0 | **已落地**：实线 / 虚线 / 点线、`borderStyle` 可选；**分边宽度**（`Style::BorderWidth(float)` = 四边同值，`Style::BorderWidth(Thickness)` = 左/上/右/下独立，顺序同 `Thickness`）。边框**恒占盒内空间**：内容区 = 元素盒 − 边框 − padding；`Overflow` 裁剪边界 = padding box（圆角按内缘圆角）。等宽时走单个圆角矩形描边（圆角精确）；分边时四条边各自成带、角部按直角对接（不做 CSS 斜接），**分边时圆角不生效** |
 | `borderColor` | Color | ✗ | Paint | ✓ | 透明 | 透明 = 无边框；跟随元素 `opacity` |
 | `borderStyle` | Enum（`dui::BorderStyle`） | ✗ | Paint | ✗ | Solid | **已落地（M5.57）**：`Solid` 实线 / `Dashed` 虚线（实 3w 空 3w）/ `Dotted` 点线（实 1 DIP 空 2w，CSS 未规定，取浏览器观感）。虚线在 CPU 侧沿路径切段描边（零 GPU 改动）；等宽时沿圆角矩形中心线（每角 8 段离散），分边时每条边独立起段 |
 | `shadow` | 标量组（`f`=blur DIP、`extra[0/1]`=offsetX/Y、`u`=颜色） | ✗ | Paint | ✗ | 无（颜色 0） | **已落地**：`Style::Shadow(blur, color, offsetX, offsetY)`；只投元素边框盒（圆角矩形），Shape 批 kind=3 的 SDF 衰减带近似高斯，无纹理/离屏。不支持 inset/spread/多阴影。阴影随元素与祖先的 `Opacity` 一起淡出（M5.67） |
@@ -137,7 +136,7 @@ using  StringId  = uint32_t;                    // 驻留字符串（字体族�
 | `position` | Enum | ✗ | Layout | ✗ | Static | Static / Relative / Absolute / Fixed；非 Static 即成为后代 Absolute 的 CB（04-Layout §4.3） |
 | `left` / `top` / `right` / `bottom` | Float（DIP） | ✗ | Layout | ✓（`left`/`top`） | 未设 = Auto | 仅 Relative / Absolute / Fixed 生效；Static 忽略；Relative 只认 left/top |
 | `zIndex` | Int | ✗ | Layout | ✗ | 0 | 仅同一 CB 内的 `Absolute` 生效；按值升序绘制、同值按树序；Fixed / 流内忽略（04-Layout §4.3） |
-| `overflow` | Enum（`dui::Overflow`） | ✗ | **Paint** | ✗ | Visible | **已落地**：`Visible` 不裁剪 / `Hidden` 把子内容裁到元素盒（CSS 裁 padding box；本框架边框内描边不占盒，故元素盒即 padding box）/ `Scroll` 与 `Hidden` 同义（滚动条由 `dui::Scroller` 控件负责，本属性不画滚动条）。裁剪在绘制期用 scissor 实现，**不改布局盒** |
+| `overflow` | Enum（`dui::Overflow`） | ✗ | **Paint** | ✗ | Visible | **已落地**：`Visible` 不裁剪 / `Hidden` 把子内容裁到 **padding box（元素盒内缩边框）**，有 `CornerRadius` 时按内缘圆角裁剪 / `Scroll` 与 `Hidden` 同义（滚动条由 `dui::Scroller` 控件负责，本属性不画滚动条）。矩形部分用 scissor，圆角部分由 per-unit SDF 覆盖率实现，**不改布局盒** |
 | `gridTemplateColumns` / `gridTemplateRows` | TrackList | ✗ | Layout | ✗ | 空 | 变长声明存 `Style`（`FindTracks` 沿派生链），不走 `StyleValue`；04-Layout §4.2 已落地 |
 | `gridRow` / `gridColumn` | Int | ✗ | Layout | ✗ | Auto | 显式放置（0 基）；已落地 |
 | `gridRowSpan` / `gridColumnSpan` | Int | ✗ | Layout | ✗ | 1 | 跨格；已落地 |
@@ -163,13 +162,13 @@ using  StringId  = uint32_t;                    // 驻留字符串（字体族�
 
 ### 4.7 动画相关属性
 
-**没有动画元属性**。`transition` / `animation` 从未进入运行时属性表（`Prop` 枚举），早期草案的这两项已作废。命令式动画直接对普通属性补间；当前开放的是 `opacity` / `backgroundColor` / `color` / `selectionColor` / `caretColor`、§4.5 的四个 transform 标量，以及 `width` / `height` / `left` / `top`（布局尺寸与定位偏移对照，每帧重排）；多通道值 `padding` / `margin`（Thickness 四边）与 `cornerRadius`（四角）也开放 —— 四通道各自插值、共用一条时间轴，其中 `padding` / `margin` 每帧重排、`cornerRadius` 只重绘。标签、插值与语义见 [05-Animation.md](./05-Animation.md) §2–§3。
+**没有动画元属性**。`transition` / `animation` 从未进入运行时属性表（`Prop` 枚举），早期草案的这两项已作废。命令式动画直接对普通属性补间；当前开放的是 `opacity` / `backgroundColor` / `color` / `selectionColor` / `caretColor`、§4.5 的四个 transform 标量，以及 `width` / `height` / `left` / `top`（布局尺寸与定位偏移对照，每帧重排）；多通道值 `padding` / `margin` / `borderWidth`（Thickness 四边）与 `cornerRadius`（四角）也开放 —— 四通道各自插值、共用一条时间轴，其中 `padding` / `margin` / `borderWidth` 每帧重排（BorderWidth 还重绘边框），`cornerRadius` 只重绘。标签、插值与语义见 [05-Animation.md](./05-Animation.md) §2–§3。
 
 ### 4.8 暂不做
 
 图片背景（需完整 Brush 与资源引用；线性渐变已于 M5.89 落地，见 §4.3）、非等比缩放 / `TransformOrigin` / 矩阵形态 transform、多 Style 引用（class 列表，见 03-Style D3）、`will-change` 类提示、RTL `direction`（依赖文字排版层）。
 
-> **已在本轮补齐**（M5.55–M5.58）：`wordSpacing`（§4.1）、`textOverflow: ellipsis`（§4.1，单行）、`borderWidth` 分边宽度 / `borderStyle` 虚线点线（§4.3）、`boxSizing`（§4.2）。
+> **历史补齐**（M5.55–M5.58）：`wordSpacing`（§4.1）、`textOverflow: ellipsis`（§4.1，单行）、`borderWidth` 分边宽度 / `borderStyle` 虚线点线（§4.3）。原 `boxSizing` 已删除，盒模型固定为 BorderBox-only（见 ADR-030）。
 > 仍未做：**外描边**（CSS `outline`，本轮按约定不做）、分边宽度 + 圆角（分边时圆角不生效）、多行省略号（`-webkit-line-clamp`）。
 
 ---

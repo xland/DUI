@@ -91,7 +91,7 @@ private:
     mutable Vec2 contentSize_{};   // 内容实际范围（布局后写入）
     mutable Vec2 natSize_{};       // 内容自然尺寸（测量期写入）
     mutable Thickness pad_{};
-    mutable Thickness border_{};        // border-box 盒模型时占盒内的边框宽度（否则为零）
+    mutable Thickness border_{};        // BorderBox-only：当前边框宽度，视口按它内缩
     Vec2  barPointer_{};           // 命中测试记录的指针位置（容器自身空间，与 Bounds 同空间）
     bool  thumbHover_ = false;     // 滑块悬停态缓存（用于判变化 → 标脏）
     bool  dragActive_ = false;

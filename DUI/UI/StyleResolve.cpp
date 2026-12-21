@@ -204,6 +204,7 @@ StyleValue BuiltinDefault(Prop p) {
     // 两态布尔（u = 1 开启 / 0 关闭）：default 分支的 0 恰是"关闭"，语义正确，显式写出以固化约定
     case Prop::Italic:         return MakeU(p, 0u);   // 0 = 常规（不斜体）
     case Prop::FlexWrap:       return MakeU(p, 0u);   // 0 = 不换行
+    case Prop::NoWrap:         return MakeU(p, 0u);   // 0 = 按可用宽软折行
     default:
         return MakeU(p, 0);   // Flex / 透明 / 0 尺寸
     }
@@ -369,8 +370,7 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::CornerRadius:
     case Prop::Opacity:
     case Prop::Shadow:
-    // 边框（内描边，不改布局盒 → 只重绘）
-    case Prop::BorderWidth:
+    // 边框颜色 / 线型：只重绘；BorderWidth 占盒内空间，另见 Layout 组
     case Prop::BorderColor:
     case Prop::BorderStyle:
     // Paint 级 transform：只重收集顶点，不触发 Measure/Arrange
@@ -398,6 +398,9 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::ScrollbarThumbBorderColor:
     case Prop::ScrollbarThumbBorderWidth:
         return kFlagPaint;
+    // BorderWidth 既改内容盒也改边框绘制 → Layout + Paint
+    case Prop::BorderWidth:
+        return kFlagLayout | kFlagPaint;
     // Layout：需重新布局（含文本类排版属性，M5 拆出 Text 层）
     case Prop::FontSize:
     case Prop::FontWeight:
@@ -407,7 +410,6 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::Italic:
     case Prop::TextDecoration:
     case Prop::TextOverflow:   // 省略号截断要重排（截断点随宽度变）
-    case Prop::BoxSizing:     // 盒模型：内容区尺寸随之变化
     case Prop::Padding:
     case Prop::Margin:
     case Prop::Width:
@@ -444,6 +446,7 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::PaddingPercent:
     case Prop::MarginPercent:
     case Prop::Visible:
+    case Prop::NoWrap:         // 改多行排版的换行宽 → 重新 Measure
     // 定位：改布局盒，需重新 Measure/Arrange
     case Prop::Position:
     case Prop::Left:

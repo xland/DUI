@@ -436,6 +436,9 @@ public:
     Vec2 Measured() const noexcept { return measured_; }
     // 布局期解析出的内边距 DIP（含百分比形态）：绘制 / 文本排版与布局共用同一份结果
     const Thickness& ResolvedPadding() const noexcept { return resolvedPadding_; }
+    // 布局期按窗口 scale 量化后的边框宽 DIP：内容盒/滚动条/命中与布局共用同一份结果
+    // （未量化直接按 1.f 换算是非 100% DPI 下内容盒与布局不一致的来源）
+    const Thickness& ResolvedBorder() const noexcept { return resolvedBorder_; }
 
     // 可见性（visible: false）：占位但不画、不命中。布局期按继承算好后写入
     // （命中测试没有 StyleContext，故用布局期结果，避免每次命中都上溯父链）。
@@ -480,7 +483,15 @@ public:
     // 矩形须**覆盖光标所在行的行首到基线**（而不是一个孤立的点）：IME 依系统
     // caret 的**底边**摆放候选窗口，若 caret 高只有 1px，输入法会认为插入点
     // "零高度"，把候选窗口下移一整行（观感：候选窗离光标很远）。
-    virtual bool InsertionPoint(Rect& outRect) const { (void)outRect; return false; }
+    //
+    // outBaseline（可空）：插入点所在行的文本基线，相对 outRect 顶部的 DIP 偏移；
+    // <=0 表示未知（平台层按行高比例回退）。平台层用「基线 - 拼音字形底偏移」
+    // 摆放组合窗口，使拼音行与输入文本底对齐。
+    virtual bool InsertionPoint(Rect& outRect, float* outBaseline = nullptr) const {
+        (void)outRect;
+        (void)outBaseline;
+        return false;
+    }
 
     // 是否使用文本插入光标（IBEAM）：命中编辑控件时鼠标指针应变为 I-beam。
     virtual bool WantsTextCursor() const { return false; }
@@ -588,6 +599,7 @@ private:
     Rect                       bounds_;       // Arrange 结果（相对父，DIP）
     Vec2                       measured_{};   // Measure 结果（外边距盒，含 margin）
     Thickness                  resolvedPadding_{};   // 百分比内边距解析后的 DIP
+    Thickness                  resolvedBorder_{};    // 按窗口 scale 量化后的边框宽 DIP
     uint32_t                   dirty_ = 0;    // 自身待重算标志（PropFlags）
     bool                       subtreeDirty_ = false;   // 子树有待处理（上溯快速判定）
 };
@@ -609,9 +621,13 @@ inline Thickness QuantizeBorderWidth(const Thickness& bw, float scale) {
 // 盒模型固定为 BorderBox-only：元素盒 = border + padding + content。
 // padding box = 元素盒内缩四边边框；overflow 裁剪与滚动条都贴这条边界。
 // scale 用于把边框宽量化到整物理像素（与绘制侧同口径）。
-inline Rect PaddingBoxOf(const Element* e, float scale = 1.f) {
-    const Thickness bw = QuantizeBorderWidth(
-        ValueAsThickness(ResolveProperty(e, Prop::BorderWidth)), scale);
+// scale <= 0 时直接用布局期按窗口 scale 算好的 ResolvedBorder()，保证与布局
+// 扣掉的边框宽完全一致（非 100% DPI 下按 1.f 重量化会多/少亚像素，导致内容盒
+// 比自然内容略矮/略高，autoSize 多行编辑框因此误判溢出而常驻滚动条）。
+inline Rect PaddingBoxOf(const Element* e, float scale = 0.f) {
+    const Thickness bw = scale > 0.f
+        ? QuantizeBorderWidth(ValueAsThickness(ResolveProperty(e, Prop::BorderWidth)), scale)
+        : e->ResolvedBorder();
     const Rect b = e->Bounds();
     const float w = b.w - bw.left - bw.right;
     const float h = b.h - bw.top - bw.bottom;

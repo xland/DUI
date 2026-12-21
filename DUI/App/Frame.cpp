@@ -842,6 +842,11 @@ void App::RenderFrame(Window& window, const NativeWindow& native,
     collector.Collect(root, rootCtx);
     collector.Finish();
 
+    // IME 插入点：布局与收集（OnPaint 里 ClampScroll）之后几何才最终稳定，
+    // 在此统一把隐形系统 caret 同步到焦点控件光标处 —— 输入中文时候选窗口
+    // 才能在每次提交/换行/改字号后紧跟光标（事件回调里那几次同步可能早于布局）。
+    window.SyncImeCaret();
+
     // 字形图集页 → Device（收集期可能触发新字形光栅，页被标脏 → 这里补传）。
     SyncGlyphPages(device);
 

@@ -34,6 +34,11 @@ public:
     // ---- 光标与选区 ----
     uint32_t Caret() const noexcept { return caret_; }
     void SetCaret(uint32_t index);
+    // 按客户区 DIP 坐标定位光标（与鼠标单击落点同一口径）：例如「点击已有文本
+    // 重新进入编辑」时编辑器是点击之后才创建的（点击事件没派发到它身上），
+    // 调用方把点击坐标传给本函数即可让光标落在点击处。
+    // 排版尚未就绪（新建控件首帧布局之前）时先记下坐标，首次排版完成后落位。
+    void SetCaretFromPoint(Vec2 ptAbs);
     uint32_t SelectionStart() const noexcept { return caret_ < anchor_ ? caret_ : anchor_; }
     uint32_t SelectionEnd() const noexcept { return caret_ < anchor_ ? anchor_ : caret_; }
     bool HasSelection() const noexcept { return caret_ != anchor_; }
@@ -72,8 +77,8 @@ protected:
     // 闪烁节拍：光标持续闪烁（框架定时器驱动，500ms 一次）
     bool IsBlinkable() const override { return true; }
     bool OnBlink() override;
-    // 插入点矩形（光标行：行顶→基线）：IME 候选窗口定位用
-    bool InsertionPoint(Rect& outRect) const override;
+    // 插入点矩形（光标行：行顶→行底）+ 行内基线：IME 候选窗口定位用
+    bool InsertionPoint(Rect& outRect, float* outBaseline) const override;
     // 命中时鼠标指针用文本插入光标（I-beam）
     bool WantsTextCursor() const override { return true; }
 
@@ -145,6 +150,8 @@ private:
     uint32_t anchor_ = 0;    // 选区另一端（== caret_ 表示无选区）
     uint32_t dragAnchor_ = 0;
     bool     dragging_ = false;
+    bool     hasPendingCaretPoint_ = false;   // SetCaretFromPoint 记下的待落位坐标
+    Vec2     pendingCaretPoint_{};
     Vec2     pressPos_{};     // 本次按下位置（判定"是否真拖动"，用于补合成 Click）
     // 连击计数（双击选词 / 三击选行）：窗口类没开 CS_DBLCLKS，收不到
     // WM_LBUTTONDBLCLK，故按"时间 + 位置"自行判定（与 dui::Text 同一套规则）。
@@ -160,6 +167,7 @@ private:
     bool     password_ = false;
     wchar_t  maskChar_ = L'\u2022';  // 密码掩码字符（'•'）
     bool     caretVisible_ = true;   // 光标闪烁相位（false = 隐藏相位）
+    Color    caretColor_ = 0;        // OnPaint 解析好的光标色（PaintOverlay 复用）
     float    scrollX_ = 0.f;  // 内容滚动偏移（DIP）
     float    scrollY_ = 0.f;
     float    goalX_ = -1.f;   // 上下移动的目标列（-1 = 未记录）

@@ -100,7 +100,7 @@ protected:
     void OnFocusChanged(bool focused) override;
     bool IsBlinkable() const override { return editable_; }
     bool OnBlink() override;
-    bool InsertionPoint(Rect& outRect) const override;
+    bool InsertionPoint(Rect& outRect, float* outBaseline) const override;
     bool WantsTextCursor() const override { return true; }
 
     bool HandlePointerDown(PointerEvent& ev) override;

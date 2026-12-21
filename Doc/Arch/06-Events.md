@@ -148,22 +148,44 @@ Win32 消息 ──Platform.Input──▶ 归一化事件 ──UI.Event──�
   最小化是例外 —— 最小化也发 `WA_INACTIVE`，但保留焦点（还原后可直接继续输入），
   靠延迟一轮判定（下一轮 `WM_SIZE` 已到达，`IsIconic` 为准）区分。
 
-**IME 候选窗口跟随光标**（用**系统 caret** 机制，不是 IMM 搬窗口）：
+**IME 候选窗口跟随光标**（隐形系统 caret + 组合窗口定位）：
 
-- IME 依 `GetCaretPos()`（系统 caret 位置）确定候选窗口该出现在哪 —— 这是 Win32 的
-  标准机制，对现代 TSF 输入法同样有效（无 TSF 上下文时走 IMM 兼容路径，仍读 caret）。
+- 输入法定位候选窗口有两条路径：Win32 IMM / 传统输入法读系统 caret（`GetCaretPos`）；
+  **TSF 输入法（如微软拼音 Win11）在非 TSF 应用（CUAS 模式）里按「组合窗口位置」锚定
+  候选窗**（`ITfContextView::GetTextExt` 的来源）。只设系统 caret 不设组合窗口时，
+  组合窗口位置默认为 `(0,0)` → 候选窗固定出现在整个屏幕左上角、不跟随光标。
 - 我们自绘光标，故另建一个**隐形**系统 caret：1×N 单色位图（全 0 = 完全透明），
   只用于向 IME 报告插入点，不会出现双光标。平台层：`NativeWindow::EnsureImeCaret/
-  UpdateImeCaretPos/RemoveImeCaret`。
+  UpdateImeCaretPos/RemoveImeCaret`（创建后 `ShowCaret` 使其进入可见/闪烁状态）。
 - **caret 必须覆盖整行**：IME 依 caret 的**底边**摆放候选窗口。caret 只有 1px 高
   （零高度插入点）时，输入法会把候选窗**整体下移一整行**（实测：候选窗顶边落到
   下一行行首，离光标很远、压在下方面板上）。故 `Element::InsertionPoint()` 返回的是
   **矩形**（行顶 → 行底），平台层按高度重建 caret 位图（高度变了要 `DestroyCaret`
   + `CreateCaret`，否则 caret 高度不更新）。
-- 位置来源：UI 层 `Element::InsertionPoint()`（返回矩形：x=光标 x，y=行顶，
-  h=行高；客户区 DIP）→ `QueryInsertionPoint()` → App 层 `Window::SyncImeCaret()`
-  （DIP × scale → 客户区物理像素）→ 平台层 `SetCaretPos`。
-  在**键盘 / 字符 / 指针事件之后**同步。
+- 位置来源：UI 层 `Element::InsertionPoint(Rect& outRect, float* outBaseline)`（返回矩形：
+  x=光标 x，y=行顶，h=行高；`outBaseline` = 行内文本基线相对行顶的 DIP 偏移，来自
+  `LineInfo::baseline`，0 = 未知；客户区 DIP）→ `QueryInsertionPoint()` → App 层
+  `Window::SyncImeCaret()`（DIP × scale → 客户区物理像素；基线未知时按行高 0.8 倍回退）
+  → 平台层 `UpdateImeCaretPos(pxX, pxY, pxHeight, pxBaseline)`（同时记下当前插入点
+  `caretX_/caretY_/caretHeight_/caretBaseline_` 供 IME 消息应答）。
+  在**键盘 / 字符 / 指针事件之后**同步；布局未完成（`SubtreeLayoutDirty`）时跳过，
+  由 `RenderFrame` 在布局与收集（`ClampScroll`）之后统一补同步一次。
+- **组合窗口定位**（`NativeWindow::WndProc`，`WM_IME_STARTCOMPOSITION`）：按保存的插入点
+  调用 `ImmGetContext` → `ImmSetCompositionWindow(CFS_POINT, 拼音行顶)` +
+  `ImmSetCandidateWindow(CFS_EXCLUDE, 光标行矩形)` → `ImmReleaseContext`；随后交
+  `DefWindowProc`。只在开组合时设置一次并立即 Release。
+  - CUAS 下微软拼音把「拼音组合行 + 候选列表」画成**同一个复合窗口**，顶边 = 锚点 y，
+    整体随锚点 1:1 移动（`ImmSetCandidateWindow` 的 y 被忽略，改它无效）。实测 125%：
+    复合窗口高约 21px（拼音行）+ 1px 边框 + 54px（候选行）；拼音字形墨迹在 +4..+15px
+    （字形底 = +12 DIP），下划线 +20px，候选列表顶 +22px。
+  - **锚点 y = 文本基线 - 12 DIP（字形底偏移）**：拼音字母的底与输入文本的底（基线）对齐，
+    下划线贴行底，候选列表紧接在行底/光标下方。即拼音行与输入文本同行（类似原生
+    内联组合串），而不是整体浮在输入行下方。按基线（而非固定行底偏移）定位，才能
+    在不同字号 / 行高下都对齐（字号小的行，基线上方偏移小，候选列表会略压过行高
+    的底部留白——那是行盒的 descent 空间，视觉上仍紧贴文字下方）。
+- **`WM_IME_REQUEST(IMR_QUERYCHARPOSITION)`**：输入法询问字符位置，应用按插入点填
+  `IMECHARPOSITION`（`pt` = 屏幕坐标；`cLineHeight` = 行高像素；`rcDocument` = 可编辑
+  区域屏幕坐标）并返回 `TRUE`；不响应时 `DefWindowProc` 返回 `FALSE`、结构体全 0。
 - 指针形态：命中编辑控件时鼠标指针应为 **I-beam**。系统在每次鼠标移动后发
   `WM_SETCURSOR` 并把光标重置为箭头，故须在该消息里设置：平台层
   `NativeWindowHost::OnSetCursor(clientPtDip)` → App 层命中测试 →
@@ -177,12 +199,14 @@ Win32 消息 ──Platform.Input──▶ 归一化事件 ──UI.Event──�
 - **坑（务必记住）**：`WM_SETCURSOR` 的 **lParam 坐标在本机不可靠**（实测解析出
   负值），必须用 `GetCursorPos()` + `ScreenToClient()` 换算客户区坐标，否则命中
   测试必然失败、I-beam 永远不生效。
-- **坑（务必记住）**：**不要在 IME 消息处理期间调用 `ImmGetContext`/
-  `ImmReleaseContext`** —— 那会重建输入上下文，打断正在进行的组合，表现为
-  **「中文打不出来、输入框里没有文字」**。也不要吞掉 `WM_IME_COMPOSITION`/
-  `WM_IME_NOTIFY`（交给 `DefWindowProc` 即可，组合结果走 `WM_IME_CHAR`）。
-- **已知限制**：无组合串内联预览（`GCS_COMPSTR` 被丢弃，拼音不在编辑框内显示；
-  微软拼音默认把拼音显示在候选窗口第一行，候选窗口跟住光标后拼音可见）。
+- **坑（务必记住）**：**不要在组合进行中的 IME 消息里调用 `ImmGetContext`/
+  `ImmReleaseContext`**（如 `WM_IME_COMPOSITION` / `WM_IME_NOTIFY`）—— 那会重建输入
+  上下文，打断正在进行的组合，表现为**「中文打不出来、输入框里没有文字」**。只在
+  `WM_IME_STARTCOMPOSITION` 里取一次上下文、设置完组合窗口立即释放。也不要吞掉
+  `WM_IME_COMPOSITION`/`WM_IME_NOTIFY`（交给 `DefWindowProc` 即可，组合结果走
+  `WM_IME_CHAR`）。
+- **已知限制**：无组合串内联预览（`GCS_COMPSTR` 被丢弃，文本框内不自己画拼音；
+  CUAS 下 IME 会在组合窗口位置（即光标处）自行绘制组合串/候选窗，见 `WM_IME_STARTCOMPOSITION`）。
 
 ---
 

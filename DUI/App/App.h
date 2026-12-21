@@ -50,7 +50,8 @@ public:
     int Run(Window& window);
 
     // ---- 多窗口（M5.77）----
-    // 注册窗口：建 HWND + 独立 Device + 宿主，并立即 OnCreate / Show。
+    // 注册窗口：建 HWND + 独立 Device + 宿主，立即 OnCreate，隐藏状态下先渲染
+    // 并 Present 首帧再 Show（避免首次 Present 前窗口露出 DWM 白色占位而闪白）。
     // 成功后由随后的 Run() 统一驱动；失败返回 false（原因见 LastError）。
     // 注意：一个进程应当只有一个 App 实例（Dispatcher::Ui() 是进程级）。
     bool AddWindow(Window& window);

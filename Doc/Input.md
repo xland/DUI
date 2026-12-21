@@ -113,6 +113,7 @@ box->OnSubmit([]() { /* ... */ });
 ```cpp
 uint32_t caret = box->Caret();          // 光标下标
 box->SetCaret(5);                       // 定位光标（会清掉选区）
+box->SetCaretFromPoint({ x, y });       // 按客户区 DIP 坐标定位（同鼠标单击落点）
 uint32_t a = box->SelectionStart();     // 选区起点
 uint32_t b = box->SelectionEnd();       // 选区终点（不含）
 bool has = box->HasSelection();
@@ -122,6 +123,8 @@ box->Deselect();                        // 取消选区（光标不动）
 ```
 
 **下标口径是 UTF-16 码元**（不是"第几个汉字"）：`GetText().size()` 就是下标上限；代理对（emoji 等）占 2 个码元，光标可能落在代理对中间。
+
+`SetCaretFromPoint(pt)` 的坐标是**客户区绝对 DIP**（与 `PointerEvent::pos` 同一口径）。用途：点击已有文本重新进入编辑时，编辑器往往是在这次点击里才创建的（点击事件没派发到控件上，控件取得焦点时默认把光标放到文末），调用方把点击坐标传给它，光标就落在点击处。排版尚未就绪（刚创建、首帧布局没跑）时它会先记下坐标，首次排版完成后在绘制前落位 —— 不需要调用方等一帧。
 
 ![示例 IN2-1：事件与光标选区](Input/IN2-1.png)
 

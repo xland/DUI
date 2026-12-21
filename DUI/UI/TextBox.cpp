@@ -89,6 +89,7 @@ void TextBox::SetText(const String& s) {
     const uint32_t n = static_cast<uint32_t>(text_.size());
     caret_ = std::min(caret_, n);
     anchor_ = std::min(anchor_, n);
+    hasPendingCaretPoint_ = false;
     undo_.clear();
     redo_.clear();
     NotifyChanged();
@@ -169,10 +170,22 @@ void TextBox::NotifyChanged() {
 void TextBox::SetCaret(uint32_t index) {
     const uint32_t n = static_cast<uint32_t>(text_.size());
     caret_ = anchor_ = std::min(index, n);
+    hasPendingCaretPoint_ = false;
     goalX_ = -1.f;
     ResetBlinkPhase();
     EnsureCaretVisible();
     MarkDirty(kFlagPaint);
+}
+
+void TextBox::SetCaretFromPoint(Vec2 ptAbs) {
+    if (ParaOf(para_) == nullptr) {
+        // 还没排过版（刚创建、首帧布局未跑）→ 记下坐标，OnPaint 排版就绪后落位
+        pendingCaretPoint_ = ptAbs;
+        hasPendingCaretPoint_ = true;
+        return;
+    }
+    hasPendingCaretPoint_ = false;
+    SetCaret(HitTestIndex(ptAbs));
 }
 
 String TextBox::SelectedText() const {
@@ -314,7 +327,10 @@ float TextBox::MaxScrollY() const {
     auto* para = ParaOf(para_);
     if (para == nullptr) return 0.f;
     const Rect c = ContentBox();
-    return std::max(0.f, para->size.y - c.h);
+    // 亚像素容差：autoSize 多行框的内容盒高度是"自然内容高 + padding + border"
+    // 反算回来的，浮点舍入可能留下极小正差；不兜住会误判溢出而常驻滚动条。
+    const float overflow = para->size.y - c.h;
+    return overflow > 0.5f ? overflow : 0.f;
 }
 
 bool TextBox::VerticalBarVisible() const {
@@ -733,7 +749,9 @@ bool TextBox::ContentClipRect(Rect& out) const {
 void TextBox::OnFocusChanged(bool focused) {
     // 取得焦点（Tab 进入）：光标置于文本末尾（点击进入时随后由指针事件定位）
     if (focused) {
-        if (!HasSelection()) SetCaret(static_cast<uint32_t>(text_.size()));
+        // 已由 SetCaretFromPoint 记下待落位坐标时不要先改到文末（会清掉待落位标记）
+        if (!HasSelection() && !hasPendingCaretPoint_)
+            SetCaret(static_cast<uint32_t>(text_.size()));
     } else {
         // 失焦 → 清除选区（否则选区底色留在失焦控件上；且不可见的选区会让
         // 再次聚焦后的 Delete/输入替换掉用户看不见的内容）
@@ -763,7 +781,7 @@ void TextBox::ResetBlinkPhase() {
 // 候选窗口，若 caret 只有 1px 高（零高度插入点），输入法会把候选窗整体下移一整行
 // （观感：候选窗离光标很远、压在下方面板上）；底边落在行底则候选窗顶边紧贴
 // 本行下沿，不会盖住刚输入的文字。
-bool TextBox::InsertionPoint(Rect& outRect) const {
+bool TextBox::InsertionPoint(Rect& outRect, float* outBaseline) const {
     auto* para = ParaOf(para_);
     if (para == nullptr) return false;
     Rect cr;
@@ -772,6 +790,7 @@ bool TextBox::InsertionPoint(Rect& outRect) const {
 
     float top = cr.y;             // 行顶（兜底：取 caret 自身的 y）
     float height = cr.h * 0.8f;   // 兜底：行高的经验比例
+    float baseline = 0.f;         // 相对行顶（DIP）；0 = 未知
     std::vector<text::LineInfo> lines;
     text::Engine::Get().LineInfos(para, lines);
     if (!lines.empty()) {
@@ -782,9 +801,11 @@ bool TextBox::InsertionPoint(Rect& outRect) const {
         }
         top = lines[line].top;
         height = lines[line].height;   // 覆盖整行 → caret 底边 = 行底
+        baseline = lines[line].baseline;
     }
     if (!(height > 0.f)) height = cr.h * 0.8f;
     outRect = Rect{o.x + cr.x, o.y + top, 1.f, height};
+    if (outBaseline != nullptr) *outBaseline = baseline;
     return true;
 }
 
@@ -794,6 +815,15 @@ void TextBox::OnPaint(graphics::Painter& p, const StyleContext& ctx, float scale
     // 夹紧滚动偏移：内容变短 / 控件变矮后旧偏移可能越界（滑块位置会算错）。
     // EnsureCaretVisible 里也夹一次，但那只在光标相关路径上触发。
     ClampScroll();
+    // 结算 SetCaretFromPoint 记下的落点（放在画选区/文本/光标之前 → 首帧即正确）。
+    if (hasPendingCaretPoint_) {
+        hasPendingCaretPoint_ = false;
+        caret_ = anchor_ = std::min(HitTestIndex(pendingCaretPoint_),
+                                    static_cast<uint32_t>(text_.size()));
+        goalX_ = -1.f;
+        caretVisible_ = true;
+        EnsureCaretVisible();
+    }
     const Vec2 origin = TextOrigin();
     const Color textColor = ResolveProperty(this, Prop::Color, ctx).u;
 
@@ -810,22 +840,27 @@ void TextBox::OnPaint(graphics::Painter& p, const StyleContext& ctx, float scale
     // 文本
     text::Engine::Get().Draw(para, p, scale, origin, textColor);
 
-    // 光标（有焦点且处于可见相位时显示；闪烁由框架节拍驱动）
-    if (HasFocus() && caretVisible_) {
-        Rect cr;
-        if (text::Engine::Get().CaretRect(para, caret_, cr)) {
-            Color cc = textColor;
-            StyleValue cv;
-            if (TryResolveElement(this, Prop::CaretColor, cv)) cc = cv.u;
-            p.FillRoundedRect(Rect{origin.x + cr.x, origin.y + cr.y, cr.w, cr.h}, 0.f, cc, 1.f, scale);
-        }
-    }
+    // 光标色缓存给 PaintOverlay 画光标用（overlay 没有 StyleContext）。
+    caretColor_ = textColor;
+    StyleValue cv;
+    if (TryResolveElement(this, Prop::CaretColor, cv)) caretColor_ = cv.u;
 }
 
 // 滚动条：画在**内容之上、裁剪之外**（父级上下文）—— 才能贴到元素右缘、
 // 盖住 padding 区而不被内容裁剪切掉。
+// 光标同理画在 overlay：autoSize 编辑框的内容盒右缘恰好等于文本自然宽，
+// 行尾光标宽 1 DIP 会整条落在内容盒之外，被 OnPaint 的内容裁剪吃掉。
 void TextBox::PaintOverlay(graphics::Painter& p, float scale) {
     PaintScrollBars(p, scale);
+
+    // 光标（有焦点且处于可见相位时显示；闪烁由框架节拍驱动）
+    auto* para = ParaOf(para_);
+    if (para == nullptr || !HasFocus() || !caretVisible_) return;
+    Rect cr;
+    if (!text::Engine::Get().CaretRect(para, caret_, cr)) return;
+    const Vec2 origin = TextOrigin();
+    p.FillRoundedRect(Rect{origin.x + cr.x, origin.y + cr.y, cr.w, cr.h}, 0.f, caretColor_, 1.f,
+                      scale);
 }
 
 // ---------------------------------------------------------------------------
@@ -933,6 +968,7 @@ bool TextBox::HandleWheel(WheelEvent& ev) {
 bool TextBox::HandlePointerDown(PointerEvent& ev) {
     // 只有左键参与编辑（右键 / 中键按下自 M5.72 起也会派发到这里，但不应挪动插入点）
     if (ev.button != PointerButton::Left) return false;
+    hasPendingCaretPoint_ = false;   // 真实点击优先于尚未落位的记点
 
     // 滚动条命中 → 进滑块拖拽（不挪光标、不进文本拖选）
     if (HitScrollBar(ev.pos)) {

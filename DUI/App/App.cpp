@@ -106,6 +106,11 @@ bool App::AddWindow(Window& window) {
     Dispatcher::Shared().SetWakeTarget(r.native->Handle(), kWakeMessage);
 
     window.OnCreate();
+    // 首帧先渲染再显示：交换链在首次 Present 之前没有可合成内容，此时 Show 出来
+    // 的窗口区域会先显示一块白色占位（DWM 对无重定向表面窗口的默认填充），
+    // 到主循环首帧 Present 才被内容替换 → 启动整窗闪白。隐藏状态下先渲染并
+    // Present 首帧，Show 出来直接就是内容（此时 OnCreate 已建好元素树与纹理）。
+    RenderFrame(*r.window, *r.native, *r.device);
     r.native->Show();
     r.host->SetFramePending(&r.framePending);
     return true;

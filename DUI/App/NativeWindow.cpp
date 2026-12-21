@@ -10,11 +10,13 @@
 
 #include <cstring>
 #include <dwmapi.h>
+#include <imm.h>       // IMR_QUERYCHARPOSITION / IMECHARPOSITION
 #include <shellapi.h>   // DragAcceptFiles / DragQueryFile / DragQueryPoint / DragFinish
 
 // DWM 是系统库（不在 MSVC 默认链接列表里）→ 随本编译单元携带链接指令，
 // 不必改根目录 DUI.props 的公共编译基线。
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "imm32.lib")
 
 namespace dui {
 
@@ -385,7 +387,7 @@ void NativeWindow::EnsureImeCaret() {
     ::CreateCaret(hwnd_, caretBmp_, 1, h);
 }
 
-void NativeWindow::UpdateImeCaretPos(int pxX, int pxY, int pxHeight) {
+void NativeWindow::UpdateImeCaretPos(int pxX, int pxY, int pxHeight, int pxBaseline) {
     if (pxHeight < 1) pxHeight = 1;
     if (caretBmp_ != nullptr && pxHeight != caretHeight_) {
         // 高度变了 → 位图与 caret 都要重建（位图尺寸决定 caret 高度）
@@ -395,11 +397,18 @@ void NativeWindow::UpdateImeCaretPos(int pxX, int pxY, int pxHeight) {
         caretHeight_ = 0;
     }
     caretHeight_ = pxHeight;
+    caretX_ = pxX;
+    caretY_ = pxY;
+    caretBaseline_ = pxBaseline;
+    caretActive_ = true;
     EnsureImeCaret();
     ::SetCaretPos(pxX, pxY);   // 客户区物理像素；无输入焦点时失败（下次事件会补）
+    ::ShowCaret(hwnd_);        // 让系统 caret 进入可见/闪烁状态（位图全透明，不会真显示）
 }
 
 void NativeWindow::RemoveImeCaret() {
+    caretActive_ = false;
+    caretBaseline_ = 0;
     if (caretBmp_ == nullptr) return;
     ::DestroyCaret();
     DeleteObject(caretBmp_);
@@ -625,6 +634,74 @@ LRESULT CALLBACK NativeWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             // WM_IME_CHAR 必须吃掉：否则 DefWindowProc 会再生成一个 WM_CHAR，
             // 同一个字符被插入两次（IME 提交）。
             return 0;
+        }
+        case WM_IME_STARTCOMPOSITION: {
+            // 候选窗口定位：TSF 输入法（微软拼音 Win11 等）在非 TSF 应用（CUAS）
+            // 里并不只看系统 caret —— 它按「组合窗口位置」锚定候选窗（CUAS 下组合
+            // 串/候选窗由输入法自己在锚点处绘制，且二者是同一个复合窗口：拼音行
+            // 在上、候选列表紧贴其下（+1px 边框 + 候选高），整体随锚点 1:1 移动）。
+            // 应用不设置组合窗口时该位置默认为 (0,0)，表现为候选窗固定跑到整个
+            // 屏幕左上角。
+            //
+            // 锚点 = 复合窗口顶边（= 拼音行顶）。要让拼音字母与已输入文本的
+            // **底（基线）对齐**、候选列表落在光标行下方：
+            //   · 输入法自绘的拼音行字形底距其顶约 12 DIP（行高约 17 DIP），
+            //     把锚点放在「文本基线 - 12 DIP」→ 拼音字形底压在基线上，
+            //     整行与输入文本同行（下划线贴行底）；
+            //   · 候选列表紧随拼音行之下（拼音行顶 + 约 22 DIP），自然落在
+            //     光标下方、不盖住正在输入的文字。
+            // 实测（125%）：复合窗口顶=锚点 y；字形墨迹 +4..+15px；下划线 +20px；
+            // 候选列表顶 +22px。
+            if (self->caretActive_) {
+                if (HIMC himc = ImmGetContext(hwnd)) {
+                    const int lineH = self->caretHeight_ > 0 ? self->caretHeight_ : 1;
+                    const int baseline = self->caretBaseline_ > 0 ? self->caretBaseline_
+                                                                   : lineH * 4 / 5;
+                    const int glyphBottom = static_cast<int>(12.f * self->scale_ + 0.5f);
+                    const int anchorY = self->caretY_ + baseline - glyphBottom;
+                    const POINT cfPt{self->caretX_, anchorY};
+                    COMPOSITIONFORM cf{};
+                    cf.dwStyle = CFS_POINT;
+                    cf.ptCurrentPos = cfPt;
+                    ImmSetCompositionWindow(himc, &cf);
+
+                    // 候选窗（传统 IMM 输入法会独立定位；CUAS 复合窗忽略 x/y，
+                    // 仍传同一锚点并排除光标行矩形）。
+                    CANDIDATEFORM cand{};
+                    cand.dwIndex = 0;
+                    cand.dwStyle = CFS_EXCLUDE;
+                    cand.ptCurrentPos = cfPt;
+                    cand.rcArea = RECT{
+                        self->caretX_, self->caretY_,
+                        self->caretX_ + 1, self->caretY_ + lineH,
+                    };
+                    ImmSetCandidateWindow(himc, &cand);
+                    ImmReleaseContext(hwnd, himc);
+                }
+            }
+            break;   // 其余交 DefWindowProc
+        }
+        case WM_IME_REQUEST: {
+            // 组合期间输入法会发 IMR_QUERYCHARPOSITION 询问「字符位置」
+            // （手写 / 其他 IMM 输入法也用它定位候选与插入点）。不响应时
+            // DefWindowProc 返回 FALSE，结构体保持全 0。按当前插入点作答：
+            //   pt          = 插入点左上角（屏幕坐标）
+            //   cLineHeight = 光标行高（像素）
+            //   rcDocument  = 可编辑区域（客户区，屏幕坐标）
+            if (wp == IMR_QUERYCHARPOSITION && lp != 0) {
+                auto* pos = reinterpret_cast<IMECHARPOSITION*>(lp);
+                if (!self->caretActive_ || pos->dwSize < sizeof(IMECHARPOSITION)) return FALSE;
+                POINT pt{self->caretX_, self->caretY_};
+                ClientToScreen(hwnd, &pt);
+                pos->pt = pt;
+                pos->cLineHeight = static_cast<UINT>(self->caretHeight_ > 0 ? self->caretHeight_ : 1);
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&rc), 2);
+                pos->rcDocument = rc;
+                return TRUE;
+            }
+            break;
         }
         case WM_APP:
             return 0;   // Dispatcher 唤醒消息：只需唤醒泵，排空在主循环 [调度] 步

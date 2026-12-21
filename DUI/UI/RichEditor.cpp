@@ -426,6 +426,7 @@ struct RichEditor::Impl {
         uint32_t end = 0;
         float    top = 0.f;
         float    bottom = 0.f;
+        float    baseline = 0.f;   // 文本基线（文档坐标，绝对）；0 = 未知（图片伪行）
     };
 
     struct Snapshot {   // 撤销快照（整文档 + 光标）
@@ -1078,6 +1079,7 @@ void RichEditor::Impl::EnsureLines() const {
             line.end = li.end;
             line.top = o.y + li.top;
             line.bottom = o.y + li.top + li.height;
+            line.baseline = o.y + li.top + li.baseline;
             lines.push_back(line);
         }
     }
@@ -3041,22 +3043,26 @@ bool RichEditor::OnBlink() {
     return true;
 }
 
-bool RichEditor::InsertionPoint(Rect& outRect) const {
+bool RichEditor::InsertionPoint(Rect& outRect, float* outBaseline) const {
     Rect doc;
     if (!impl_->CaretRectOf(impl_->caret, doc)) return false;
 
     impl_->EnsureLines();
     float top = doc.y;
     float height = doc.h;
+    float baseline = 0.f;         // 相对行顶（DIP）；0 = 未知
     const int line = impl_->LineIndexOf(impl_->caret);
     if (line >= 0) {
-        top = impl_->lines[static_cast<size_t>(line)].top;
-        height = impl_->lines[static_cast<size_t>(line)].bottom - top;
+        const auto& vl = impl_->lines[static_cast<size_t>(line)];
+        top = vl.top;
+        height = vl.bottom - top;
+        if (vl.baseline > 0.f) baseline = vl.baseline - vl.top;
     }
     if (!(height > 0.f)) height = doc.h;
 
     const Vec2 origin = ContentOrigin();
     outRect = Rect{origin.x + doc.x, origin.y + top, 1.f, height};
+    if (outBaseline != nullptr) *outBaseline = baseline;
     return true;
 }
 

@@ -69,13 +69,15 @@ public:
     void StartTimer(uintptr_t id, unsigned ms);
     void StopTimer(uintptr_t id);
 
-    // 隐形系统 caret（IME 插入点）：IME 依 GetCaretPos() 把候选窗口定位到
-    // 光标处。我们自绘光标，故另建一个不可见的系统 caret 专门报告插入点。
+    // 隐形系统 caret（IME 插入点）：IMR_QUERYCHARPOSITION 应答与组合窗口定位都
+    // 依赖这组插入点坐标。我们自绘光标，故另建一个不可见的系统 caret 专门报告
+    // 插入点（Win32 IMM / TSF 兼容路径都读它）。
     //
     // 高度不可为 1px：IME 依 caret 的**底边**摆放候选窗口，零高度插入点会让
     // 输入法把候选窗下移一整行。高度变化时重建位图。
+    // pxBaseline = 行内文本基线相对行顶的像素偏移（组合窗口按基线对齐拼音行）。
     void EnsureImeCaret();
-    void UpdateImeCaretPos(int pxX, int pyY, int pxHeight);
+    void UpdateImeCaretPos(int pxX, int pyY, int pxHeight, int pxBaseline);
     void RemoveImeCaret();
 
     // 指针形态（鼠标光标）：idc = Windows 预定义光标资源（IDC_ARROW / IDC_IBEAM …）
@@ -104,6 +106,10 @@ private:
     static float ScaleOf(void* ctx) noexcept;   // DropTarget 的 scale 提供者
     HBITMAP caretBmp_ = nullptr;   // 隐形系统 caret 的位图（1×N 全透明）
     int caretHeight_ = 0;         // 当前 caret 位图高度（变化时重建）
+    int caretX_ = 0;              // 当前 caret 位置（客户区物理像素，供 WM_IME_REQUEST 应答）
+    int caretY_ = 0;
+    int caretBaseline_ = 0;       // 行内文本基线相对行顶的像素偏移（组合窗口对齐用）
+    bool caretActive_ = false;    // 是否已有有效插入点（无焦点/无控件时为 false）
 };
 
 }  // namespace dui

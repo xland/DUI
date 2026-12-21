@@ -120,9 +120,9 @@ bool DispatchBlink() {
     return g_focus->OnBlink();
 }
 
-bool QueryInsertionPoint(Rect& outRect) {
+bool QueryInsertionPoint(Rect& outRect, float* outBaseline) {
     if (g_focus == nullptr) return false;
-    return g_focus->InsertionPoint(outRect);
+    return g_focus->InsertionPoint(outRect, outBaseline);
 }
 
 }  // namespace dui

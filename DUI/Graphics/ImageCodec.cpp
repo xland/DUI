@@ -304,7 +304,8 @@ void ToBgr(const DecodedImage& img, std::vector<uint8_t>& out) {
     for (size_t i = 0; i < static_cast<size_t>(img.width) * img.height; ++i) {
         const uint8_t* s = &img.pixels[i * 4];
         uint8_t* d = &out[i * 3];
-        d[0] = s[2]; d[1] = s[1]; d[2] = s[0];
+        // 内存序 BGRA（s[0]=B）→ 24bppBGR 编码器要求 B、G、R 顺序。
+        d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
     }
 }
 

@@ -43,6 +43,7 @@ bool DispatchBlink();
 
 // 焦点元素的插入点（光标）矩形（客户区 DIP）：无焦点或焦点元素不提供插入点
 // 时返回 false。IME 候选窗口据此定位到光标处。
-bool QueryInsertionPoint(Rect& outRect);
+// outBaseline（可空）= 插入点所在行的文本基线（相对矩形顶部 DIP；<=0 未知）。
+bool QueryInsertionPoint(Rect& outRect, float* outBaseline = nullptr);
 
 }  // namespace dui

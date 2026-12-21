@@ -6,6 +6,7 @@
 
 #include "App/App.h"      // RenderToBitmap → App::RenderOffscreen（App 持有该窗口的 Device）
 #include "App/NativeWindow.h"
+#include "UI/UI.h"
 
 namespace dui {
 
@@ -343,15 +344,36 @@ void Window::OnTimer(uintptr_t id) {
 void Window::SyncImeCaret() {
     auto* native = static_cast<NativeWindow*>(native_);
     if (native == nullptr) return;
+    Element* focus = FocusedElement();
+    if (focus == nullptr) {
+        native->RemoveImeCaret();
+        return;
+    }
+    // 系统 caret 是线程级的：焦点在别的窗口（同线程多窗口）时不要动它，
+    // 否则会把别的窗口的 IME 插入点改到本窗口坐标上。
+    bool mine = false;
+    for (Element* p = focus; p != nullptr; p = p->Parent()) {
+        if (p == root_.get()) { mine = true; break; }
+    }
+    if (!mine) return;
+    // 文本编辑框的段落排版 / 自动尺寸在布局（MeasureContent）里刷新：
+    // 刚改过文本还没走帧时 InsertionPoint 读到的是上一轮排版（行数、光标 x 滞后，
+    // 甚至段落尚未生成）→ 写入错误 caret 会让 IME 候选窗错位/不跟随。
+    // 先跳过，等 RenderFrame 布局收集结束后统一同步（见 Frame.cpp）。
+    if (SubtreeLayoutDirty(root_.get())) return;
     Rect dip{};
-    if (!QueryInsertionPoint(dip)) {
+    float baselineDip = 0.f;      // 插入点行内基线（相对行顶，DIP）；<=0 = 未知
+    if (!QueryInsertionPoint(dip, &baselineDip)) {
         native->RemoveImeCaret();
         return;
     }
     const int px = static_cast<int>(dip.x * scale_ + 0.5f);
     const int py = static_cast<int>(dip.y * scale_ + 0.5f);
     const int ph = static_cast<int>(dip.h * scale_ + 0.5f);
-    native->UpdateImeCaretPos(px, py, ph);
+    // 基线未知（图片行 / 未实现的控件）→ 按行高 0.8 倍回退（常见字体 ascent 比例）
+    const float baseDip = baselineDip > 0.f ? baselineDip : dip.h * 0.8f;
+    const int pb = static_cast<int>(baseDip * scale_ + 0.5f);
+    native->UpdateImeCaretPos(px, py, ph, pb);
 }
 
 }  // namespace dui

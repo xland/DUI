@@ -441,6 +441,7 @@ Vec2 MeasureElement(Element* e, const Vec2& avail, const StyleContext& parentCtx
     e->resolvedPadding_ = pad;   // 百分比已解析：绘制 / 文本排版与布局共用
     const Thickness mg = ElementMargin(e, ctx);
     const Thickness bw = ElementBorderBox(e, ctx);   // BorderBox-only：边框恒占盒内空间
+    e->resolvedBorder_ = bw;   // 内容盒/PaddingBoxOf 与布局共用同一份量化结果
     const float ax = avail.x - pad.left - pad.right - mg.left - mg.right - bw.left - bw.right;
     const float ay = avail.y - pad.top - pad.bottom - mg.top - mg.bottom - bw.top - bw.bottom;
     // 百分比尺寸对准父内容盒（parentCtx.percentBasis），而非此处 avail：
@@ -533,6 +534,7 @@ void ArrangeElement(Element* e, const Rect& slot, const StyleContext& parentCtx,
     const Thickness pad = ElementPadding(e, ctx);
     e->resolvedPadding_ = pad;   // 与 Measure 同一份 DIP 结果，绘制侧直接读
     const Thickness bw = ElementBorderBox(e, ctx);   // BorderBox-only：边框恒占盒内空间
+    e->resolvedBorder_ = bw;
     const float contentW = box.w - pad.left - pad.right - bw.left - bw.right;
     const float contentH = box.h - pad.top - pad.bottom - bw.top - bw.bottom;
     Rect content{box.x + pad.left + bw.left, box.y + pad.top + bw.top,

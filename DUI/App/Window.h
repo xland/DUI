@@ -163,7 +163,8 @@ public:
                         const std::function<void(graphics::Painter&)>& collect,
                         Bitmap& out);
 
-    // 启用一个已注册的运行时绘制程序（AddWindow 之后、首次渲染之前调用）：
+    // 启用一个已注册的运行时绘制程序（首次渲染之前调用：窗口已注册到 App
+    // 之后即可，含 OnCreate 内 —— AddWindow 会在 Show 之前渲染首帧）：
     // prewarm=true 时启用阶段即编译着色器，避免首帧卡顿；未启用的程序不编译。
     bool EnablePaintProgram(graphics::ProgramId id, bool prewarm, String& error);
 

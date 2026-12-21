@@ -4,7 +4,7 @@
 
 ### 1.1 尺寸与位置
 
-- **尺寸**由 `Width` / `Height` / `Min*` / `Max*` / `FlexGrow` / `FlexShrink` / `FlexBasis` / 内容自然尺寸决定。
+- **尺寸**由 `Width` / `Height` / `Min*` / `Max*` / `FlexGrow` / `FlexShrink` / `FlexBasis` 的 DIP 或百分比形态 / `AspectRatio` 推导 / 内容自然尺寸决定（百分比见 §3.5，比例见 §3.6）。
 - **位置**由父容器的 `FlexDirection` / `JustifyContent` / `AlignItems` / `Gap` 决定。
 
 一句话：**尺寸定大小，对齐定位置**；改 `Width`/`Height` 影响前者，改 `JustifyContent`/`AlignItems` 影响后者。
@@ -24,7 +24,7 @@
 ### 1.3 单位与坐标系
 
 - 所有长度都是 **DIP**（1/96 英寸；96 DPI 下 1 DIP = 1 物理像素），高 DPI 下由框架按窗口 DPI 换算。
-- **只有 float 长度**：没有 `auto`、没有百分比尺寸 —— `Width(200.f)` 就是 200 DIP。
+- **长度是 float DIP，另有百分比形态**：没有 `auto` —— `Width(200.f)` 是 200 DIP，`WidthPercent(50.f)` 是父内容盒宽的一半（见 §3.5）。
 - `Element::Bounds()` 返回的是**相对根元素原点的绝对坐标**（不是相对父容器）。
 
 ---
@@ -204,6 +204,55 @@ if (grow > 0.f) s.FlexGrow(grow);
 
 > `FlexBasis` 只作用于**主轴**；交叉轴要用 `Width` / `Height`。
 
+### 3.5 百分比尺寸
+
+七个尺寸属性都有百分比形态，数值是 **0..100**（与 Grid 的 `dui::Percent(20.f)` 同口径，不写 0.2）：
+
+```cpp
+dui::Panel* box = root->AddChild<dui::Panel>(dui::Style()
+    .WidthPercent(50.f).HeightPercent(100.f)
+    .MinWidthPercent(10.f).MaxWidthPercent(80.f)
+    .FlexBasisPercent(25.f));
+```
+
+| DIP                 | 百分比                    | 基准                         |
+| ------------------- | ------------------------- | ---------------------------- |
+| `Width`             | `WidthPercent`            | 父内容盒宽                   |
+| `Height`            | `HeightPercent`           | 父内容盒高                   |
+| `MinWidth/MaxWidth` | `MinWidthPercent/MaxWidthPercent` | 父内容盒宽           |
+| `MinHeight/MaxHeight` | `MinHeightPercent/MaxHeightPercent` | 父内容盒高       |
+| `FlexBasis`         | `FlexBasisPercent`        | 父**主轴**内容盒尺寸         |
+
+规则：
+
+- **元素盒语义**：百分比解析后与 `Width`/`Height` 一样是元素盒尺寸（含内边距；`BorderBox` 时含边框），不是内容盒。
+- **互斥**：`Width` 与 `WidthPercent`（其余同理）是同一尺寸的两种写法，**后设者胜**；`Set(Prop::WidthPercent, …)` 也能动态覆盖。跨样式派生 / 状态变体按级联就近者胜。
+- **两阶段**：测量时父尺寸未知就先按内容下界算（与 Grid 的 `Percent` 轨道一致）；排列时才按父内容盒解析。`Scroller` 主轴虽然用 `1e6` 测内容，但百分比对准的是**视口**，不是滚动内容。
+- **夹紧顺序**：先按解析后的尺寸应用 `Min*`，再应用 `Max*`（`Max` 胜）；`FlexBasisPercent` 先于 min/max。交叉轴写了百分比也视为“显式尺寸”，`AlignItems::Stretch` 不再拉满。
+- 百分比 padding / margin 见 §7.5，百分比定位见 §6.5，`AlignContent` 见 §4.3；宽高比见 §3.6。
+
+### 3.6 `AspectRatio`：宽高比
+
+参数是**宽 ÷ 高**，一个数字：16:9 写 `16.f / 9.f`，1:1 写 `1.f`。不传参数则尝试用元素自身的原始比例：
+
+```cpp
+// 固定 16:9 封面：只写宽度，高度自动算
+dui::Image* cover = root->AddChild<dui::Image>(dui::Style()
+    .WidthPercent(50.f).AspectRatio(16.f / 9.f));
+
+// 保持图片自己的比例：加载完成后按原始像素宽高推导另一维
+dui::Image* photo = root->AddChild<dui::Image>(dui::Style()
+    .WidthPercent(50.f).AspectRatio());
+```
+
+规则：
+
+- **宽高都显式指定**（含百分比形态）→ 比例不介入，完全按你写的值。
+- **只指定一个维度** → 用比例推导另一个。写了 `FlexBasis` 也算指定了主轴尺寸，可据此推导交叉轴。
+- **两个都没指定** → 维持内容自然尺寸，不推导。
+- **自动模式**（无参数）只对有原始比例的元素生效：`Image` / `Gif` 用加载后的像素宽高；`Panel`、`Text` 没有可靠比例，等同不设置。图片未加载时拿不到比例，加载后需重新布局。
+- 比例作用在**元素盒**上（与 `Width`/`Height` 一致）；推导完再按 `Min*` → `Max*` 夹紧，夹紧后比例可能被打破。推导出的尺寸视为“显式”，`AlignItems::Stretch` 不会把它拉满。
+
 ---
 
 ## 4. 间距与换行
@@ -248,6 +297,21 @@ dui::Panel* wrap = root->AddChild<dui::Panel>(dui::Style()
 
 - **只有 `Row` 方向支持换行**；`Column` 容器写 `FlexWrap` 无效。
 - **换行时不做 `FlexGrow` / `FlexShrink`** —— 换行是"放不下就换"，不是"压缩到放得下"。
+
+### 4.3 `AlignContent`：多行的交叉轴分布
+
+换行 Flex（以及 Grid 的行）在交叉轴有剩余空间时，`AlignContent` 决定这些行怎么摆；取值与 `JustifyContent` 共用同一套 `dui::Justify`：
+
+```cpp
+dui::Panel* wrap = root->AddChild<dui::Panel>(dui::Style()
+    .FlexDirection(dui::FlexDirection::Row)
+    .FlexWrap(true).Height(160.f)
+    .AlignContent(dui::Justify::SpaceBetween));
+```
+
+- 默认 `Start`；`Center` / `End` / `SpaceBetween` / `SpaceAround` / `SpaceEvenly` 与主轴 `JustifyContent` 同义，只是作用在“行与行”之间。
+- `RowGap` 仍是行间基础间距，分布的是基础间距之外的剩余空间。
+- 单行、空间不足、非换行 Flex 时都不生效（退化为 `Start`）。Grid 里作用于行轨道。
 
 ---
 
@@ -381,6 +445,20 @@ if (z != 0) s.ZIndex(z);
 - `ZIndex` 只影响**绘制与命中顺序**，不影响几何位置。
 - 不同包含块之间的 `Absolute` 各自成组，`ZIndex` 不跨组比较。
 
+### 6.5 百分比定位
+
+`Left` / `Top` / `Right` / `Bottom` 都有百分比形态（0..100）：**左右对包含块宽、上下对包含块高**；与 DIP 形态互斥，后设者胜。
+
+```cpp
+dui::Panel* abs = stage->AddChild<dui::Panel>(dui::Style()
+    .Position(dui::Position::Absolute).LeftPercent(10.f).TopPercent(25.f)
+    .WidthPercent(50.f).HeightPercent(50.f));
+```
+
+- `Relative` 仍只认 `Left` / `LeftPercent` 与 `Top` / `TopPercent`。
+- `Absolute` 的包含块同 §6.2；`Fixed` 的包含块是窗口客户区。
+- 四边同时给定两边仍是“拉伸”（宽度/高度由包含块减去两侧偏移得出）。
+
 ---
 
 ## 7. 其它
@@ -462,6 +540,19 @@ dui::Panel* box = root->AddChild<dui::Panel>(dui::Style()
 > - **行高 ≈ `FontSize × 1.58`**（默认 `LineHeight = 1.2` × 雅黑行距系数）：14 DIP → 22.2 DIP，13 DIP → 20.6 DIP。定高容器放一行字，内容盒高要 ≥ 行高（`Height` ≥ 行高 + 上下 `Padding`）。
 > - 定高容器里的**文本子项不会被压到比一行还矮**（框架给文本加了内容下限，同 CSS `min-height: auto`）；但**容器本身仍会被 `FlexShrink` 压扁**（默认 shrink = 1），内容放不下时整体溢出。此时要么给容器 `Overflow::Hidden`，要么把长内容放进 `dui::Scroller`（见 §7.2）。
 
+### 7.5 百分比内边距 / 外边距
+
+`PaddingPercent` / `MarginPercent` 的值是 **0..100**：**左右按父内容盒宽、上下按父内容盒高**解析（与 CSS 的“四边都按宽度”不同）。标量表示四边同值，也可用 `Thickness` 分边：
+
+```cpp
+dui::Panel* card = root->AddChild<dui::Panel>(dui::Style()
+    .WidthPercent(50.f)
+    .PaddingPercent(2.f)                                    // 四边都取对应轴的 2%
+    .MarginPercent(dui::Thickness{1.f, 3.f, 1.f, 3.f}));    // 左/上/右/下
+```
+
+与 DIP 形态互斥、**后设者胜**。布局期解析成 DIP 后存到元素上，绘制与文本排版读的是同一份结果，所以百分比内边距不会让文字和背景错位。
+
 ---
 
 ## 8. 属性速查
@@ -476,7 +567,10 @@ dui::Panel* box = root->AddChild<dui::Panel>(dui::Style()
 | `JustifyContent`                                    | `Start` / `Center` / `End` / `SpaceBetween` / `SpaceAround` / `SpaceEvenly` | `Start`         | 主轴剩余空间分配                                              |
 | `AlignItems`                                        | `Stretch` / `Start` / `Center` / `End` / `Baseline`                         | `Stretch`       | 交叉轴对齐                                                    |
 | `AlignSelf`                                         | `Stretch` / `Start` / `Center` / `End` / `Baseline`                         | 未设 = 跟随父级 | 单项覆盖 `AlignItems`（**没有 `Auto` 哨兵**：不写即跟随父级） |
+| `AlignContent`                                      | 同 `JustifyContent`                                                         | `Start`         | 多行 Flex / Grid 行的交叉轴分布                              |
 | `Width` / `Height`                                  | `float`（DIP）                                                              | 按内容          | 元素盒尺寸                                                    |
+| `WidthPercent` / `HeightPercent` / `Min*Percent` / `Max*Percent` / `FlexBasisPercent` | `float`（0..100） | 未设 | 父内容盒百分比，与 DIP 形态互斥（后设者胜）              |
+| `AspectRatio`                                       | `float`（宽/高）或空                                                        | 未设            | 只定一维时推导另一维；空参数取图片/GIF 原始比例              |
 | `MinWidth` / `MaxWidth` / `MinHeight` / `MaxHeight` | `float`（DIP）                                                              | 无限制          | 夹紧（**max 胜**）                                            |
 | `FlexGrow`                                          | `float`                                                                     | 0               | 剩余空间份额                                                  |
 | `FlexShrink`                                        | `float`                                                                     | **1**           | 收缩权重                                                      |
@@ -484,6 +578,7 @@ dui::Panel* box = root->AddChild<dui::Panel>(dui::Style()
 | `Gap`                                               | `float`（DIP）                                                              | 0               | 间距兜底                                                      |
 | `RowGap` / `ColumnGap`                              | `float`（DIP）                                                              | 回落 `Gap`      | 行 / 列方向间距                                               |
 | `Padding` / `Margin`                                | `float` / `Thickness`                                                       | 0               | 见 [Styles.md](Styles.md) §5.1                                |
+| `PaddingPercent` / `MarginPercent`                  | `float`（0..100）/ `Thickness`                                              | 未设            | 左右按父宽、上下按父高（§7.5）                               |
 | `GridTemplateColumns` / `GridTemplateRows`          | `{Fixed / Flex / Auto / Percent}`                                           | 无              | **只能 Style 设置**                                           |
 | `GridRow` / `GridColumn`                            | `uint32`（0 基）                                                            | 自动            | **只能 `Set`**                                                |
 | `GridRowSpan` / `GridColumnSpan`                    | `uint32`                                                                    | 1               | **只能 `Set`**                                                |
@@ -495,6 +590,7 @@ dui::Panel* box = root->AddChild<dui::Panel>(dui::Style()
 | `Position`         | `Static` / `Relative` / `Absolute` / `Fixed` | `Static` | 定位方式                                           |
 | `Left` / `Top`     | `float`（DIP）                               | Auto     | `Relative` 下是**偏移量**；`Absolute` 下是**定位** |
 | `Right` / `Bottom` | `float`（DIP）                               | Auto     | `Absolute` 下定位；`Relative` 下无效               |
+| `LeftPercent` / `TopPercent` / `RightPercent` / `BottomPercent` | `float`（0..100） | Auto | 相对包含块宽/高，与 DIP 形态互斥                  |
 | `ZIndex`           | `int32`                                      | 0        | **只对 `Absolute` 生效**，同组内升序绘制           |
 
 ---
@@ -505,7 +601,7 @@ dui::Panel* box = root->AddChild<dui::Panel>(dui::Style()
 
 | 项                                       | CSS                                 | 本框架                                                   |
 | ---------------------------------------- | ----------------------------------- | -------------------------------------------------------- |
-| 长度                                     | 支持 `%` / `auto`                   | **只有 float DIP**                                       |
+| 长度                                     | 支持 `%` / `auto`                   | **float DIP + 部分属性的百分比形态**；没有 `auto` 关键字  |
 | `min` / `max` 冲突                       | `min` 胜                            | **`max` 胜**（夹紧顺序 min → max）                       |
 | `flex-shrink` 基准                       | shrink 因子 × flex base size        | **`shrink × 当前尺寸`** 加权（近似）                     |
 | `min-height: auto`（内容下限）           | 生效                                | **文本类生效**（取首行行高；显式写了 `Height` 的不受限） |
@@ -514,7 +610,8 @@ dui::Panel* box = root->AddChild<dui::Panel>(dui::Style()
 | 换行时的 grow / shrink                   | 仍生效                              | **不生效**                                               |
 | `position: relative` 的 `right`/`bottom` | 生效                                | **无效**（只认 `Left`/`Top` 偏移）                       |
 | Grid 的 `justify-content`                | 生效                                | **不支持**（Grid 不读该属性）                            |
-| Grid 的 `align-content` / 基线           | 生效                                | **不支持 Baseline**                                      |
+| Grid 的 `align-content` / 基线           | 生效                                | `align-content` 生效；**不支持 Baseline**                 |
+| 百分比 padding / margin                  | 四边都按包含块宽度                  | **左右按宽、上下按高**                                   |
 | Grid 行列定位                            | `grid-row: 2`（1 基）               | **`Set(Prop::GridRow, 1)`（0 基）**                      |
 | Grid 轨道声明                            | 可在任意处覆盖                      | **只能 `Style` 链**                                      |
 | `overflow` 默认                          | `visible`                           | 一致                                                     |

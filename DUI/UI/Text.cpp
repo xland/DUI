@@ -51,7 +51,7 @@ Vec2 Text::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) con
     float wrapW = maxW;
     StyleValue wv;
     if (TryResolve(this, Prop::Width, ctx, wv)) {
-        const Thickness pad = ValueAsThickness(ResolveProperty(this, Prop::Padding, ctx));
+        const Thickness pad = ResolvedPadding();
         float bw = 0.f;
         if (ResolveProperty(this, Prop::BoxSizing, ctx).u ==
             static_cast<uint32_t>(dui::BoxSizing::BorderBox)) {

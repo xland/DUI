@@ -433,6 +433,8 @@ public:
     const Rect& Bounds() const noexcept { return bounds_; }
     // Measure 结果（外边距盒 = 元素盒 + margin）：Grid / 自定义布局读子项占位用
     Vec2 Measured() const noexcept { return measured_; }
+    // 布局期解析出的内边距 DIP（含百分比形态）：绘制 / 文本排版与布局共用同一份结果
+    const Thickness& ResolvedPadding() const noexcept { return resolvedPadding_; }
 
     // 可见性（visible: false）：占位但不画、不命中。布局期按继承算好后写入
     // （命中测试没有 StyleContext，故用布局期结果，避免每次命中都上溯父链）。
@@ -563,6 +565,7 @@ private:
 
     // 布局 / 解析 / 事件实现（Layout.cpp、StyleResolve.cpp、Event.cpp）
     friend bool TryResolveElement(const Element* e, Prop p, StyleValue& out);
+    friend StyleValue ResolveSizeValue(const Element* e, Prop dipProp, Prop percentProp);
     friend bool SubtreeLayoutDirty(const Element* e);
     friend Vec2 MeasureElement(Element* e, const Vec2& avail, const StyleContext& parentCtx, bool parentRow);
     friend void ArrangeElement(Element* e, const Rect& slot, const StyleContext& parentCtx, unsigned depth);
@@ -583,6 +586,7 @@ private:
     std::vector<detail::AnimSlot> anims_;    // 活动补间（完成即移除，终值留在 animated_）
     Rect                       bounds_;       // Arrange 结果（相对父，DIP）
     Vec2                       measured_{};   // Measure 结果（外边距盒，含 margin）
+    Thickness                  resolvedPadding_{};   // 百分比内边距解析后的 DIP
     uint32_t                   dirty_ = 0;    // 自身待重算标志（PropFlags）
     bool                       subtreeDirty_ = false;   // 子树有待处理（上溯快速判定）
 };
@@ -591,7 +595,7 @@ private:
 // 框架默认 content-box：边框是**内描边、不占盒** → 只去内边距（现状不变）；
 // border-box：边框占盒内空间 → 内容区 = 盒 − 内边距 − 边框。
 inline Rect ContentRectOf(const Element* e) {
-    const Thickness pad = ValueAsThickness(ResolveProperty(e, Prop::Padding));
+    const Thickness pad = e->ResolvedPadding();
     const Rect b = e->Bounds();
     float bl = 0.f, br = 0.f, bt = 0.f, bb = 0.f;
     if (ResolveProperty(e, Prop::BoxSizing).u ==

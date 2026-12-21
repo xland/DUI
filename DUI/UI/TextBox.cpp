@@ -679,8 +679,7 @@ Vec2 TextBox::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) 
     if (multiline_) {
         StyleValue wv;
         if (TryResolve(this, Prop::Width, ctx, wv)) {
-            const StyleValue pv = ResolveProperty(this, Prop::Padding, ctx);
-            const Thickness pad{pv.f, pv.extra[0], pv.extra[1], pv.extra[2]};
+            const Thickness pad = ResolvedPadding();
             wrapW = wv.f - pad.left - pad.right;
         } else {
             wrapW = contentAvail.x;

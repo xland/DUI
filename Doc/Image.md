@@ -193,12 +193,27 @@ if (dui::graphics::EncodePng(di, png, &err)) {
 // 解码（Graphics 层，WIC）
 bool DecodeImageFile(const wchar_t* path, DecodedImage& out, String* err = nullptr);
 bool DecodeImageMemory(const void* data, uint32_t size, DecodedImage& out, String* err = nullptr);
-bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err = nullptr);
+
+// 编码（WIC）：PNG / JPEG / BMP / TIFF
+enum class ImageEncodeFormat { Png, Jpeg, Bmp, Tiff, Gif };
+struct ImageEncodeOptions { float jpegQuality = 0.9f; };  // 仅 JPEG：0..1
+
+bool EncodeImage(const DecodedImage& img, ImageEncodeFormat format,
+                 std::vector<uint8_t>& out,
+                 const ImageEncodeOptions& options = {}, String* err = nullptr);
+bool SaveImageFile(const wchar_t* path, const DecodedImage& img,
+                   ImageEncodeFormat format,
+                   const ImageEncodeOptions& options = {}, String* err = nullptr);
+
+// 快捷入口：EncodePng / EncodeJpeg / SaveJpegFile /
+//           EncodeBmp / SaveBmpFile / EncodeTiff / SaveTiffFile
+// PNG 写文件请用 SaveImageFile(..., ImageEncodeFormat::Png, ...)
 
 // DecodedImage：BGRA8 straight alpha、行序自上而下，pixels 长度 = width*height*4
 ```
 
 - 解码结果统一为 BGRA8；失败时 `err` 填简短 UTF-16 原因。静态接口只取第 0 帧；动画用 `DecodeAnimatedImageFile`。
+- 编码统一收 `BGRA8 straight alpha`：JPEG 无 alpha，内部转 24bpp BGR 并支持 `jpegQuality`；PNG / BMP / TIFF 直接走 BGRA。实际可用性取决于系统安装的 WIC 编码器。不支持 GIF 编码。
 - `graphics::TextureStore::Instance()` 是进程级纹理仓库（CPU 侧像素），`Register()` 返回 `shared_ptr` 句柄，`Sync(device)` 由 App 每帧调用上传脏纹理、回收已释放纹理。UI 层通过 `dui::Image` 间接使用它。
 - `Painter::AddImageQuad(textureId, rect, color, scale)` 是底层绘制原语：纹理 id 由 `TextureStore` 内部持有，**业务层拿不到，不要直接调用**。自绘控件里要显示位图，请挂 `dui::Image` 子控件；`dui::Canvas` 只有矢量图元，无图像 API（见 [CustomCtrl.md](./CustomCtrl.md) §3.5）。
 

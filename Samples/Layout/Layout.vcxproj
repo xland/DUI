@@ -63,6 +63,11 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
+    <!-- AspectRatio() 自动比例示例读取 image.png，随构建拷到 exe 目录 -->
+    <PostBuildEvent>
+      <Command>copy /Y "$(ProjectDir)..\Image\image.png" "$(OutDir)image.png"</Command>
+      <Message>拷贝 image.png 到输出目录（百分比宽高比示例）</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp" />

@@ -212,8 +212,7 @@ void Scroller::EndBarDrag() {
 // ---------------------------------------------------------------------------
 
 Vec2 Scroller::MeasureContent(const StyleContext& ctx, const Vec2& contentAvail) const {
-    const StyleValue pv = ResolveProperty(this, Prop::Padding, ctx);
-    pad_ = {pv.f, pv.extra[0], pv.extra[1], pv.extra[2]};
+    pad_ = ResolvedPadding();   // 布局期已把百分比内边距解析为 DIP
     // border-box 盒模型：边框占盒内空间 → 视口要扣掉边框宽度
     border_ = Thickness{};
     if (ResolveProperty(this, Prop::BoxSizing, ctx).u ==

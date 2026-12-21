@@ -120,6 +120,41 @@ bool TryResolveElement(const Element* e, Prop p, StyleValue& out) {
     return false;
 }
 
+// 互斥属性对（DIP / 百分比）：层序与 TryResolveElement 一致。
+// 同一层内由 Style setter 保证只留其一；这里仍以声明顺序后者兜底。
+// 返回完整 StyleValue（含 Thickness 的 extra），prop = Unknown 表示没设置。
+StyleValue ResolveSizeValue(const Element* e, Prop dipProp, Prop percentProp) {
+    auto IsPair = [&](Prop p) { return p == dipProp || p == percentProp; };
+    // 层 1：动画值（倒序：同对属性多次写入时后设者胜）
+    for (auto it = e->animated_.rbegin(); it != e->animated_.rend(); ++it)
+        if (IsPair(it->prop)) return *it;
+    const Style* scheme = e->StylePtr();
+    // 层 2：状态变体
+    if (scheme != nullptr) {
+        for (State st : kStatePriority) {
+            if (!e->HasState(st)) continue;
+            const Style* variant = scheme->StateVariant(st);
+            if (variant == nullptr) continue;
+            if (const StyleValue* v = variant->FindEither(dipProp, percentProp)) return *v;
+        }
+    }
+    // 层 3：本地覆盖（倒序：Set 动态覆盖同对属性时后设者胜）
+    for (auto it = e->overrides_.rbegin(); it != e->overrides_.rend(); ++it)
+        if (IsPair(it->prop)) return *it;
+    // 层 4：Style 派生链
+    if (scheme != nullptr) {
+        if (const StyleValue* v = scheme->FindEither(dipProp, percentProp)) return *v;
+    }
+    return StyleValue{};
+}
+
+SizeSpec ResolveSizeSpec(const Element* e, Prop dipProp, Prop percentProp) {
+    const StyleValue v = ResolveSizeValue(e, dipProp, percentProp);
+    if (v.prop == percentProp) return {SizeKind::Percent, v.f};
+    if (v.prop == dipProp)     return {SizeKind::Dip, v.f};
+    return {};
+}
+
 // ---- 层 5/6/7：继承回退 + 内建默认 ----------------------------------------
 
 bool TryResolve(const Element* e, Prop p, const StyleContext& ctx, StyleValue& out) {
@@ -397,6 +432,17 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::RowGap:
     case Prop::ColumnGap:
     case Prop::FlexBasis:
+    case Prop::WidthPercent:
+    case Prop::HeightPercent:
+    case Prop::MinWidthPercent:
+    case Prop::MaxWidthPercent:
+    case Prop::MinHeightPercent:
+    case Prop::MaxHeightPercent:
+    case Prop::FlexBasisPercent:
+    case Prop::AspectRatio:   // 改元素盒另一维尺寸，需重新 Measure/Arrange
+    case Prop::AlignContent:  // 多行/多行轨道的交叉轴分布
+    case Prop::PaddingPercent:
+    case Prop::MarginPercent:
     case Prop::Visible:
     // 定位：改布局盒，需重新 Measure/Arrange
     case Prop::Position:
@@ -404,6 +450,10 @@ uint32_t PropFlagsOf(Prop p) {
     case Prop::Top:
     case Prop::Right:
     case Prop::Bottom:
+    case Prop::LeftPercent:
+    case Prop::TopPercent:
+    case Prop::RightPercent:
+    case Prop::BottomPercent:
     // zIndex 不改几何，但要靠重排刷新布局期的使用计数（绘制/命中据此短路）
     case Prop::ZIndex:
     // Grid（04-Layout §4.2）：轨道与放置都改布局盒

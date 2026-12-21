@@ -13,9 +13,12 @@
 //  Shadow（box-shadow 子集：圆角矩形投影，Shape 批 SDF 衰减带，无纹理/离屏）、
 //  Italic（斜体，继承属性）、TextDecoration（下划线 / 删除线，位标志，不继承）、
 //  Overflow（默认溢出可见，Hidden 显式截断）、WordSpacing（词距，继承）、
-//  TextOverflow: Ellipsis（单行省略号截断）。
+//  TextOverflow: Ellipsis（单行省略号截断）、
+//  新增 API 的样式写法：百分比尺寸互斥 / min-max / 高度与 FlexBasis 百分比 /
+//  级联，以及百分比内外边距（含 Thickness 形式）的样式链覆盖。
 //
-//  布局相关示例见 Samples/Layout；定位相关示例见 Samples/Position。
+//  布局可视化（AspectRatio / AlignContent / 百分比定位）见 Samples/Layout；
+//  基础定位见 Samples/Position。
 //
 //  构建产物（Build 布局，DUI.slnx 根目录相对）：
 //    中间产物  Build\Temp\Style\Debug|Release\
@@ -413,6 +416,112 @@ protected:
                 toggleLabel->Set(dui::Prop::FontFamily, L"Microsoft YaHei");
             }
         });
+
+        // ---- 新增：DIP / 百分比互斥，后设者胜 ---------------------------------
+        NewCaption(root, L"尺寸互斥：同一 Style 链上 Width / WidthPercent 后设者胜");
+        dui::Panel* exclRow = root->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row).Gap(8.f).Width(600.f).Height(64.f)
+            .Background(0xFFE7E6E6).CornerRadius(4.f).Padding(6.f));
+        dui::Panel* exA = exclRow->AddChild<dui::Panel>(dui::Style()
+            .Width(120.f).WidthPercent(40.f).Height(52.f)
+            .Background(0xFF4472C4).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center).FontSize(11.f));
+        exA->AddChild<dui::Text>(L"Width→Percent：40% 胜");
+        dui::Panel* exB = exclRow->AddChild<dui::Panel>(dui::Style()
+            .WidthPercent(40.f).Width(120.f).Height(52.f)
+            .Background(0xFF70AD47).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center).FontSize(11.f));
+        exB->AddChild<dui::Text>(L"Percent→Width：120 DIP 胜");
+        dui::Panel* exC = exclRow->AddChild<dui::Panel>(dui::Style()
+            .WidthPercent(20.f).Height(52.f)
+            .Background(0xFFED7D31).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center).FontSize(11.f));
+        exC->AddChild<dui::Text>(L"只写 Percent：20%");
+
+        // ---- 新增：百分比尺寸参与级联（Derive / When / Set） -------------------
+        NewCaption(root, L"级联：基样式含 When(Hover)；Derive 改宽度；Set 动态覆盖宽度");
+        const dui::Style kPctCard = dui::Style()
+            .WidthPercent(20.f).Height(52.f)
+            .Background(0xFF4472C4).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center).FontSize(11.f)
+            .When(dui::State::Hover, dui::Style().WidthPercent(30.f).Background(0xFFED7D31));
+        dui::Panel* cascadeRow = root->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row).Gap(8.f).Width(600.f).Height(64.f)
+            .Background(0xFFE7E6E6).CornerRadius(4.f).Padding(6.f));
+        dui::Panel* cardBase = cascadeRow->AddChild<dui::Panel>(dui::Style(kPctCard));
+        cardBase->AddChild<dui::Text>(L"20% · 悬停 30%");
+        dui::Panel* cardDerive = cascadeRow->AddChild<dui::Panel>(
+            dui::Style::Derive(kPctCard).Width(110.f).Background(0xFF70AD47));
+        cardDerive->AddChild<dui::Text>(L"派生：110 DIP");
+        dui::Panel* cardSet = cascadeRow->AddChild<dui::Panel>(dui::Style(kPctCard));
+        cardSet->Set(dui::Prop::WidthPercent, 32.f);   // 层 3 覆盖基样式的 20%
+        cardSet->AddChild<dui::Text>(L"Set：32%");
+
+        // ---- 百分比尺寸：父内容盒为基准（含 min/max 百分比） -------------------
+        NewCaption(root, L"百分比尺寸：WidthPercent 25% / 50%（含 min/max 百分比）");
+        dui::Panel* pctRow = root->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row).Gap(8.f).Width(600.f).Height(64.f));
+        const wchar_t* pctLabels[] = {L"25%", L"50% · min20% max40%", L"25%"};
+        const dui::Color pctColors[] = {0xFF4472C4, 0xFF70AD47, 0xFFED7D31};
+        const float pctValues[] = {25.f, 50.f, 25.f};
+        for (int i = 0; i < 3; ++i) {
+            dui::Style s = dui::Style()
+                .WidthPercent(pctValues[i]).Height(64.f)
+                .Background(pctColors[i]).CornerRadius(4.f).Color(0xFFFFFFFF)
+                .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center)
+                .FontSize(12.f);
+            if (i == 1) s.MinWidthPercent(20.f).MaxWidthPercent(40.f);
+            dui::Panel* cell = pctRow->AddChild<dui::Panel>(s);
+            cell->AddChild<dui::Text>(pctLabels[i]);
+        }
+
+        NewCaption(root, L"高度 / 主轴百分比：HeightPercent、FlexBasisPercent 与高度 min/max");
+        dui::Panel* pctAxis = root->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row).Gap(8.f).Width(600.f).Height(120.f)
+            .Background(0xFFE7E6E6).CornerRadius(4.f).Padding(6.f));
+        dui::Panel* ph = pctAxis->AddChild<dui::Panel>(dui::Style()
+            .Width(140.f).HeightPercent(50.f)
+            .Background(0xFF4472C4).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center));
+        ph->AddChild<dui::Text>(L"高 50%");
+        dui::Panel* pf = pctAxis->AddChild<dui::Panel>(dui::Style()
+            .FlexBasisPercent(25.f).Height(80.f)
+            .Background(0xFF70AD47).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center));
+        pf->AddChild<dui::Text>(L"basis 25%");
+        dui::Panel* pw = pctAxis->AddChild<dui::Panel>(dui::Style()
+            .WidthPercent(20.f).HeightPercent(100.f)
+            .Background(0xFFED7D31).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center));
+        pw->AddChild<dui::Text>(L"20% × 100%");
+        dui::Panel* phm = pctAxis->AddChild<dui::Panel>(dui::Style()
+            .Width(120.f).HeightPercent(150.f).MinHeightPercent(20.f).MaxHeightPercent(80.f)
+            .Background(0xFF7030A0).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center)
+            .FontSize(11.f));
+        phm->AddChild<dui::Text>(L"高 min20% max80%");
+
+        // ---- 新增：百分比内外边距的样式链覆盖 ---------------------------------
+        NewCaption(root, L"PaddingPercent / MarginPercent：样式链后设者胜，Set(Thickness) 再覆盖");
+        dui::Panel* padRow = root->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row).Gap(8.f).Width(740.f).Height(80.f)
+            .Background(0xFFE7E6E6).CornerRadius(4.f).Padding(6.f));
+        dui::Panel* padA = padRow->AddChild<dui::Panel>(dui::Style()
+            .Width(270.f).Height(64.f).PaddingPercent(4.f).Padding(8.f)
+            .Background(0xFF4472C4).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center).FontSize(11.f));
+        padA->AddChild<dui::Text>(L"Percent→DIP：8 DIP 胜");
+        dui::Panel* padB = padRow->AddChild<dui::Panel>(dui::Style()
+            .Width(270.f).Height(64.f).Padding(8.f).PaddingPercent(4.f)
+            .Background(0xFFED7D31).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center).FontSize(11.f));
+        padB->Set(dui::Prop::PaddingPercent, dui::Thickness(2.f));   // 运行时再改成 2%
+        padB->AddChild<dui::Text>(L"DIP→Percent：4%，Set 后 2%");
+        dui::Panel* padC = padRow->AddChild<dui::Panel>(dui::Style()
+            .Width(160.f).Height(64.f).MarginPercent(dui::Thickness(2.f, 3.f))
+            .Background(0xFF7030A0).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center).FontSize(11.f));
+        padC->AddChild<dui::Text>(L"MarginPercent(2,3)");
     }
 };
 

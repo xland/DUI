@@ -99,6 +99,22 @@ enum class Prop : uint16_t {
     //   BackgroundGradient 只作名义声明 / 失效标志（Paint 类）；实体是变长 stops，
     //   存 Style 内（见 FindGradient）。与 BackgroundColor 互斥，后设者胜。
     BackgroundGradient,
+    // 百分比尺寸（追加在表尾，不重排已有属性 ID）：
+    //   f = 百分数（0..100，与 dui::Percent 的 Grid 轨道同口径）。
+    //   与同名 DIP 属性互斥（Width/WidthPercent 等），同一样式层后设者胜；
+    //   跨派生 / 覆盖层按级联就近者胜。语义都是元素盒尺寸（同 Width/Height）。
+    WidthPercent, HeightPercent, MinWidthPercent, MaxWidthPercent,
+    MinHeightPercent, MaxHeightPercent, FlexBasisPercent,
+    // 宽高比（追加在表尾）：f = 宽/高（显式 > 0）；u = 1 表示自动（取元素自身比例，
+    // 目前仅 Image/Gif 有原始像素比例）。只设一个维度时用它推导另一个，两个都设则不介入。
+    AspectRatio,
+    // 多行分布 / 百分比定位 / 百分比内外边距（追加在表尾，不重排已有属性 ID）：
+    //   AlignContent u = dui::Justify（作用于换行 Flex 的行 / Grid 的行）；
+    //   LeftPercent 等 f = 百分数（0..100，基准为包含块）；
+    //   PaddingPercent / MarginPercent f/extra = 四边百分数（左/上/右/下）。
+    AlignContent,
+    LeftPercent, TopPercent, RightPercent, BottomPercent,
+    PaddingPercent, MarginPercent,
 };
 
 // 状态位（03-Style §6.2 已定全集）；disabled/selected 等写入方见文档
@@ -222,7 +238,9 @@ inline Thickness ValueAsThickness(const StyleValue& v) noexcept {
 // 四边厚度类属性：f = left，extra = top/right/bottom。运行时 Set 传标量时
 // 按四边同值展开，与 Style::Padding(float) / Margin(float) 一致。
 inline bool IsThicknessProp(Prop p) noexcept {
-    return p == Prop::Padding || p == Prop::Margin || p == Prop::BorderWidth;
+    return p == Prop::Padding || p == Prop::PaddingPercent ||
+           p == Prop::Margin  || p == Prop::MarginPercent ||
+           p == Prop::BorderWidth;
 }
 
 // 四角圆角类属性：f = 左上，extra = 右上/右下/左下（CSS border-radius 顺序）。
@@ -255,6 +273,9 @@ public:
 
     // 沿派生链由近及远查找（03-Style §5 第 4 层）；找不到返回 nullptr
     const StyleValue* Find(Prop p) const;
+    // 互斥属性对查找：同一层取声明顺序靠后的一条，跨派生链取最近层。
+    // 供尺寸 DIP / 百分比成对属性（Width/WidthPercent 等）共用。
+    const StyleValue* FindEither(Prop a, Prop b) const;
 
     // 状态变体：给样式方案定义「某状态下覆盖哪些声明」。变体本身也支持派生，
     // 解析沿其 parent_ 链回溯。同名状态后设覆盖先设。Style 保持值语义。
@@ -282,8 +303,12 @@ public:
     // 布局（静态外观的一部分，与视觉属性同层）
     Style& Display(dui::Display v);
     Style& FlexDirection(dui::FlexDirection v);
+    // 尺寸：DIP 与百分比互斥，同一层后设者胜（跨层按级联就近者胜）。
+    // 百分比 0..100，基准是父内容盒；Width/Height 系列是元素盒尺寸。
     Style& Width(float dip);
     Style& Height(float dip);
+    Style& WidthPercent(float percent);
+    Style& HeightPercent(float percent);
     // Paint 级变换（不改布局盒；度 / 倍率 / DIP）
     Style& TranslationX(float dip);
     Style& TranslationY(float dip);
@@ -291,26 +316,40 @@ public:
     Style& Scale(float v);
     Style& MinWidth(float dip);
     Style& MaxWidth(float dip);
+    Style& MinWidthPercent(float percent);
+    Style& MaxWidthPercent(float percent);
     Style& MinHeight(float dip);
     Style& MaxHeight(float dip);
+    Style& MinHeightPercent(float percent);
+    Style& MaxHeightPercent(float percent);
     Style& FlexGrow(float v);
     Style& FlexShrink(float v);
     Style& FlexBasis(float dip);                    // 主轴基准尺寸（元素盒语义，同 Width）
+    Style& FlexBasisPercent(float percent);         // 主轴基准：父内容盒的百分比
+    // 宽高比（宽/高）：显式值固定比例；无参数则尽量用元素自身比例（Image/Gif 原始像素）
+    Style& AspectRatio(float wOverH);   // 16:9 → 16.f / 9.f
+    Style& AspectRatio();               // 自动比例：有原始比例才生效
     Style& JustifyContent(dui::Justify v);       // 主轴：剩余空间分配
     Style& AlignItems(dui::Align v);             // 交叉轴：子项对齐
     Style& AlignSelf(dui::Align v);              // 交叉轴：单项覆盖（Auto = 未设）
     Style& FlexWrap(bool on);                    // 主轴放不下时断行（仅 Row；true = 换行）
+    Style& AlignContent(dui::Justify v);        // 多行/多行轨道在交叉轴的分布（默认 Start）
     // Grid（04-Layout §4.2）：轨道列表是变长声明，实体存本对象内，
     // FindTracks 沿派生链由近及远找第一个非空定义。
     Style& GridTemplateColumns(std::initializer_list<GridTrack> tracks);
     Style& GridTemplateRows(std::initializer_list<GridTrack> tracks);
     const std::vector<GridTrack>* FindTracks(Prop p) const noexcept;
-    // 定位（04-Layout §4.3）：Left/Top/Right/Bottom 单位 DIP，未设的一边 = Auto
+    // 定位（04-Layout §4.3）：Left/Top/Right/Bottom 单位 DIP 或百分比（相对包含块），
+    // 未设的一边 = Auto；DIP 与百分比成对互斥，后设者胜。
     Style& Position(dui::Position v);
     Style& Left(float dip);
     Style& Top(float dip);
     Style& Right(float dip);
     Style& Bottom(float dip);
+    Style& LeftPercent(float percent);
+    Style& TopPercent(float percent);
+    Style& RightPercent(float percent);
+    Style& BottomPercent(float percent);
     // zIndex：同一 CB 内的 Absolute 按值升序绘制（同值按树序）；默认 0
     Style& ZIndex(int32_t v);
 
@@ -359,6 +398,12 @@ public:
     Style& Padding(float all);                   // 四边同值
     Style& Margin(const Thickness& t);           // 外边距：占位但不属于元素盒（04-Layout §3）
     Style& Margin(float all);                    // 四边同值
+    // 百分比内外边距（0..100）：左右按父内容盒宽、上下按父内容盒高解析；
+    // 与 DIP 形态互斥，后设者胜。Thickness 口径同上（左/上/右/下）。
+    Style& PaddingPercent(const Thickness& t);
+    Style& PaddingPercent(float all);
+    Style& MarginPercent(const Thickness& t);
+    Style& MarginPercent(float all);
     Style& Gap(float dip);
     // 行列间距（未设则各自回落 Gap）：Flex 换行时 columnGap = 项间距、
     // rowGap = 行间距；Grid 里分别为列 / 行间距
@@ -405,6 +450,7 @@ private:
     StyleValue& Ensure(Prop p);
     Style& SetU(Prop p, uint32_t u);
     Style& SetF(Prop p, float f);
+    void Drop(Prop p);   // 撤掉本层声明（互斥属性对用：后设者胜）
 
     std::vector<StyleValue>               decls_;
     std::vector<GridTrack>                gridCols_;   // 04-Layout §4.2：变长轨道，随 Style 值拷贝
@@ -459,6 +505,9 @@ struct StyleContext {
     bool    visible = true;            // 继承的可见性（默认可见；false = 占位但不画）
     const wchar_t* family = nullptr;   // 继承字体族；nullptr = 引擎默认（微软雅黑）
     float    scale = 1.f;   // 遍历期 DPI 缩放（图像类控件据此把像素尺寸换算为 DIP）
+    // 百分比尺寸的基准（父内容盒，DIP）：Measure/Arrange 逐层下传。
+    // 不用传入的 avail 是因为 Scroller 主轴会以 1e6 测量内容；百分比应对准视口。
+    Vec2     percentBasis{};
 
     // 进入元素 e 时计算子级继承态（继承属性：自身链命中则用，否则透传父值）
     StyleContext Child(const Element* e) const;
@@ -471,6 +520,18 @@ enum PropFlags : uint32_t {
     kFlagPaint  = 1u << 1,
     kFlagText   = 1u << 2,
 };
+
+// 尺寸：DIP / 百分比互斥解析（层 1..4，与 TryResolveElement 同层序）。
+// kind = None 表示未设置；DIP 的 value 是 DIP，Percent 的 value 是 0..100。
+enum class SizeKind : uint8_t { None, Dip, Percent };
+struct SizeSpec {
+    SizeKind kind  = SizeKind::None;
+    float    value = 0.f;
+};
+// 互斥属性对（DIP / 百分比等）：返回级联胜出的一条完整 StyleValue
+// （prop = Unknown 表示没设置）。尺寸 / 定位 / 四边厚度共用同一套层序。
+StyleValue ResolveSizeValue(const Element* e, Prop dipProp, Prop percentProp);
+SizeSpec ResolveSizeSpec(const Element* e, Prop dipProp, Prop percentProp);
 
 // 层 1..4（动画值 → 状态变体 → 本地覆盖 → Style 派生链）
 bool TryResolveElement(const Element* e, Prop p, StyleValue& out);

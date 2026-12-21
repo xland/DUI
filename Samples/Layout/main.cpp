@@ -6,9 +6,11 @@
 //  JustifyContent / AlignItems（主轴/交叉轴对齐）、嵌套容器、
 //  Grid（Fixed/Flex/Auto/Percent 轨道 + 自动放置 + 显式行列 + 跨格）、
 //  JustifyContent 六取值、alignSelf / alignItems::End·Baseline、
-//  FlexBasis、rowGap/columnGap、visible / overflow / letterSpacing。
-//  样式相关示例（Margin / TextAlign / 运行时 Set）见 Samples/Style；
-//  定位相关示例（Relative/Absolute/Fixed/zIndex）见 Samples/Position。
+//  FlexBasis、rowGap/columnGap、visible / overflow / letterSpacing、
+//  AspectRatio（显式比例 / 图片自动比例）、AlignContent、百分比定位。
+//  样式相关示例（Margin / TextAlign / 运行时 Set / 百分比尺寸 / 百分比内外边距）
+//  见 Samples/Style；基础定位示例（Relative/Absolute/Fixed/zIndex）见 Samples/Position；
+//  百分比定位见本示例。
 //
 //  构建产物（Build 布局，DUI.slnx 根目录相对）：
 //    中间产物  Build\Temp\Layout\Debug|Release\
@@ -19,9 +21,21 @@
 
 #include <windows.h>
 
+#include <string>
+
 #include "DUI/DUI.h"
 
 namespace {
+
+// exe 所在目录 + 资源名（Layout.vcxproj 的 PostBuildEvent 把 image.png 拷到 exe 目录）
+std::wstring AssetPathInExeDir(const wchar_t* name) {
+    wchar_t buf[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    std::wstring path(buf);
+    const auto slash = path.find_last_of(L'\\');
+    if (slash != std::wstring::npos) path.resize(slash + 1);
+    return path + name;
+}
 
 // 分区小标题
 void NewCaption(dui::Panel* parent, const wchar_t* text) {
@@ -242,6 +256,63 @@ protected:
                                      dui::Style().Color(0xFF222222));
         miscRow->AddChild<dui::Text>(L"字距 4 DIP", dui::Style()
             .LetterSpacing(4.f).Color(0xFF222222));
+
+        // ---- AspectRatio：显式比例 / 自动比例 ---------------------------------
+        NewCaption(root, L"AspectRatio：显式 16:9 / 1:1；无参数取图片原始比例");
+        dui::Panel* arRow = root->AddChild<dui::Panel>(dui::Style()
+            .FlexDirection(dui::FlexDirection::Row).Gap(12.f).AlignItems(dui::Align::Start));
+        dui::Panel* ar169 = arRow->AddChild<dui::Panel>(dui::Style()
+            .Width(180.f).AspectRatio(16.f / 9.f)
+            .Background(0xFF4472C4).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center));
+        ar169->AddChild<dui::Text>(L"16:9");
+        dui::Panel* ar11 = arRow->AddChild<dui::Panel>(dui::Style()
+            .Width(120.f).AspectRatio(1.f)
+            .Background(0xFF70AD47).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center));
+        ar11->AddChild<dui::Text>(L"1:1");
+        dui::Image* arAuto = arRow->AddChild<dui::Image>(dui::Style()
+            .Width(180.f).AspectRatio()
+            .Background(0xFFE7E6E6).CornerRadius(4.f));
+        arAuto->LoadFile(AssetPathInExeDir(L"image.png"));
+        arRow->AddChild<dui::Text>(L"右：AspectRatio() = 图片原始比例",
+            dui::Style().FontSize(12.f).Color(0xFF777777));
+
+        // ---- AlignContent：多行在交叉轴怎么分剩余空间 -------------------------
+        NewCaption(root, L"AlignContent：多行 Flex 的交叉轴分布（Start / Center / SpaceBetween）");
+        auto AddWrapDemo = [&](dui::Justify j, const wchar_t* label) {
+            dui::Panel* col = root->AddChild<dui::Panel>(dui::Style().Gap(2.f));
+            col->AddChild<dui::Text>(label, dui::Style().FontSize(11.f).Color(0xFF777777));
+            dui::Panel* wrap = col->AddChild<dui::Panel>(dui::Style()
+                .FlexDirection(dui::FlexDirection::Row).FlexWrap(true).AlignContent(j)
+                .ColumnGap(8.f).RowGap(6.f).Width(360.f).Height(120.f).Padding(6.f)
+                .Background(0xFFE7E6E6).CornerRadius(4.f));
+            for (int i = 0; i < 6; ++i)
+                NewBox(wrap, L"i", 0xFF4472C4, 80.f, 28.f);
+        };
+        AddWrapDemo(dui::Justify::Start, L"Start（默认）");
+        AddWrapDemo(dui::Justify::Center, L"Center");
+        AddWrapDemo(dui::Justify::SpaceBetween, L"SpaceBetween");
+
+        // ---- 百分比定位：相对包含块（尺寸用固定 DIP，百分比尺寸见 Style） ----
+        NewCaption(root, L"百分比定位：LeftPercent/TopPercent 与 RightPercent/BottomPercent（相对包含块）");
+        dui::Panel* stage = root->AddChild<dui::Panel>(dui::Style()
+            .Position(dui::Position::Relative).Width(420.f).Height(140.f)
+            .Background(0xFFE7E6E6).CornerRadius(4.f));
+        dui::Panel* ap1 = stage->AddChild<dui::Panel>(dui::Style()
+            .Position(dui::Position::Absolute)
+            .LeftPercent(10.f).TopPercent(20.f).Width(168.f).Height(70.f)
+            .Background(0xFF4472C4).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center)
+            .FontSize(12.f));
+        ap1->AddChild<dui::Text>(L"10% / 20% · 168×70 DIP");
+        dui::Panel* ap2 = stage->AddChild<dui::Panel>(dui::Style()
+            .Position(dui::Position::Absolute)
+            .RightPercent(5.f).BottomPercent(10.f).Width(130.f).Height(34.f)
+            .Background(0xFFED7D31).CornerRadius(4.f).Color(0xFFFFFFFF)
+            .JustifyContent(dui::Justify::Center).AlignItems(dui::Align::Center)
+            .FontSize(12.f));
+        ap2->AddChild<dui::Text>(L"右下 5% / 10%");
     }
 };
 

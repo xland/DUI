@@ -14,6 +14,7 @@
 
 #include "Graphics/ImageCodec.h"
 
+#include <oaidl.h>
 #include <objidl.h>
 #include <propidl.h>
 #include <wincodec.h>
@@ -285,7 +286,50 @@ bool DecodeImageMemory(const void* data, uint32_t size, DecodedImage& out, Strin
     return ok;
 }
 
-bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err) {
+namespace {
+
+GUID ContainerGuid(ImageEncodeFormat format) {
+    switch (format) {
+    case ImageEncodeFormat::Jpeg: return GUID_ContainerFormatJpeg;
+    case ImageEncodeFormat::Bmp:  return GUID_ContainerFormatBmp;
+    case ImageEncodeFormat::Tiff: return GUID_ContainerFormatTiff;
+    case ImageEncodeFormat::Png:
+    default:                      return GUID_ContainerFormatPng;
+    }
+}
+
+// JPEG 无 alpha：BGRA → BGR，避免把 32bppBGRA 交给只吃 24bppBGR 的编码器。
+void ToBgr(const DecodedImage& img, std::vector<uint8_t>& out) {
+    out.resize(static_cast<size_t>(img.width) * img.height * 3);
+    for (size_t i = 0; i < static_cast<size_t>(img.width) * img.height; ++i) {
+        const uint8_t* s = &img.pixels[i * 4];
+        uint8_t* d = &out[i * 3];
+        d[0] = s[2]; d[1] = s[1]; d[2] = s[0];
+    }
+}
+
+bool WriteBytesFile(const wchar_t* path, const std::vector<uint8_t>& bytes, String* err) {
+    HANDLE h = ::CreateFileW(path, GENERIC_WRITE, 0, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        SetErr(err, L"cannot create output file");
+        return false;
+    }
+    DWORD written = 0;
+    const BOOL ok = ::WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()),
+                                &written, nullptr);
+    ::CloseHandle(h);
+    if (!ok || written != bytes.size()) {
+        SetErr(err, L"cannot write output file");
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool EncodeImage(const DecodedImage& img, ImageEncodeFormat format,
+                 std::vector<uint8_t>& out, const ImageEncodeOptions& options, String* err) {
     if (img.width == 0 || img.height == 0 || img.pixels.empty()) {
         SetErr(err, L"empty image");
         return false;
@@ -296,8 +340,20 @@ bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err) 
         return false;
     }
 
+    std::vector<uint8_t> converted;
+    const uint8_t* src = img.pixels.data();
+    UINT stride = img.width * 4;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+
+    if (format == ImageEncodeFormat::Jpeg) {
+        ToBgr(img, converted);
+        src = converted.data();
+        stride = img.width * 3;
+        fmt = GUID_WICPixelFormat24bppBGR;
+    }
+
     IWICBitmapEncoder* encoder = nullptr;
-    HRESULT hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+    HRESULT hr = factory->CreateEncoder(ContainerGuid(format), nullptr, &encoder);
     if (FAILED(hr) || encoder == nullptr) {
         SetErr(err, L"CreateEncoder failed");
         return false;
@@ -318,21 +374,28 @@ bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err) 
     IWICBitmapFrameEncode* frame = nullptr;
     IPropertyBag2* props = nullptr;
     bool ok = false;
-    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;  // 提前声明，避免 goto 跨越初始化
     if (FAILED(hr = encoder->CreateNewFrame(&frame, &props))) {
         SetErr(err, L"CreateNewFrame failed");
         goto Done;
     }
-    // PNG 无损，无需设置编码属性；props 保留供 frame->Initialize（可为 nullptr）。
+    if (format == ImageEncodeFormat::Jpeg && props != nullptr) {
+        PROPBAG2 prop{};
+        prop.pstrName = const_cast<wchar_t*>(L"ImageQuality");
+        prop.vt = VT_R4;
+        VARIANT value{};
+        value.vt = VT_R4;
+        value.fltVal = std::clamp(options.jpegQuality, 0.01f, 1.f);
+        (void)props->Write(1, &prop, &value);
+    }
     if (FAILED(hr = frame->Initialize(props)) ||
         FAILED(hr = frame->SetSize(img.width, img.height)) ||
         FAILED(hr = frame->SetPixelFormat(&fmt))) {
         SetErr(err, L"frame setup failed");
         goto Done;
     }
-    if (FAILED(hr = frame->WritePixels(img.height, img.width * 4,
-                                       static_cast<UINT>(img.pixels.size()),
-                                       const_cast<uint8_t*>(img.pixels.data())))) {
+    if (FAILED(hr = frame->WritePixels(img.height, stride,
+                                       static_cast<UINT>(stride * img.height),
+                                       const_cast<uint8_t*>(src)))) {
         SetErr(err, L"WritePixels failed");
         goto Done;
     }
@@ -348,13 +411,13 @@ bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err) 
             goto Done;
         }
         const SIZE_T size = GlobalSize(mem);
-        void* src = GlobalLock(mem);
-        if (src == nullptr) {
+        void* p = GlobalLock(mem);
+        if (p == nullptr) {
             SetErr(err, L"GlobalLock failed");
             goto Done;
         }
-        out.assign(static_cast<const uint8_t*>(src),
-                   static_cast<const uint8_t*>(src) + size);
+        out.assign(static_cast<const uint8_t*>(p),
+                   static_cast<const uint8_t*>(p) + size);
         GlobalUnlock(mem);
     }
     ok = true;
@@ -367,27 +430,43 @@ Done:
     return ok;
 }
 
-bool SavePngFile(const wchar_t* path, const DecodedImage& img, String* err) {
+bool SaveImageFile(const wchar_t* path, const DecodedImage& img,
+                   ImageEncodeFormat format, const ImageEncodeOptions& options, String* err) {
     if (path == nullptr || *path == L'\0') {
         SetErr(err, L"empty path");
         return false;
     }
     std::vector<uint8_t> bytes;
-    if (!EncodePng(img, bytes, err)) return false;
-    HANDLE h = ::CreateFileW(path, GENERIC_WRITE, 0, nullptr,
-                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        SetErr(err, L"cannot create output file");
-        return false;
-    }
-    DWORD written = 0;
-    const BOOL ok = ::WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
-    ::CloseHandle(h);
-    if (!ok || written != bytes.size()) {
-        SetErr(err, L"cannot write output file");
-        return false;
-    }
-    return true;
+    if (!EncodeImage(img, format, bytes, options, err)) return false;
+    return WriteBytesFile(path, bytes, err);
+}
+
+bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err) {
+    return EncodeImage(img, ImageEncodeFormat::Png, out, {}, err);
+}
+bool EncodeJpeg(const DecodedImage& img, std::vector<uint8_t>& out,
+                float quality, String* err) {
+    ImageEncodeOptions opt;
+    opt.jpegQuality = quality;
+    return EncodeImage(img, ImageEncodeFormat::Jpeg, out, opt, err);
+}
+bool SaveJpegFile(const wchar_t* path, const DecodedImage& img,
+                  float quality, String* err) {
+    ImageEncodeOptions opt;
+    opt.jpegQuality = quality;
+    return SaveImageFile(path, img, ImageEncodeFormat::Jpeg, opt, err);
+}
+bool EncodeBmp(const DecodedImage& img, std::vector<uint8_t>& out, String* err) {
+    return EncodeImage(img, ImageEncodeFormat::Bmp, out, {}, err);
+}
+bool SaveBmpFile(const wchar_t* path, const DecodedImage& img, String* err) {
+    return SaveImageFile(path, img, ImageEncodeFormat::Bmp, {}, err);
+}
+bool EncodeTiff(const DecodedImage& img, std::vector<uint8_t>& out, String* err) {
+    return EncodeImage(img, ImageEncodeFormat::Tiff, out, {}, err);
+}
+bool SaveTiffFile(const wchar_t* path, const DecodedImage& img, String* err) {
+    return SaveImageFile(path, img, ImageEncodeFormat::Tiff, {}, err);
 }
 
 bool DecodeAnimatedImageFile(const wchar_t* path, DecodedAnimation& out, String* err) {

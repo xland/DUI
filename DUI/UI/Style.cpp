@@ -34,6 +34,17 @@ const StyleValue* Style::Find(Prop p) const {
     return nullptr;
 }
 
+const StyleValue* Style::FindEither(Prop a, Prop b) const {
+    for (const Style* s = this; s != nullptr; s = s->parent_.get()) {
+        const StyleValue* found = nullptr;
+        for (const StyleValue& v : s->decls_) {
+            if (v.prop == a || v.prop == b) found = &v;   // 同层后者胜
+        }
+        if (found != nullptr) return found;
+    }
+    return nullptr;
+}
+
 const std::vector<GridTrack>* Style::FindTracks(Prop p) const noexcept {
     const bool cols = p == Prop::GridTemplateColumns;
     for (const Style* s = this; s != nullptr; s = s->parent_.get()) {
@@ -74,25 +85,53 @@ Style& Style::SetF(Prop p, float f) {
     return *this;
 }
 
+void Style::Drop(Prop p) {
+    for (auto it = decls_.begin(); it != decls_.end();) {
+        if (it->prop == p) it = decls_.erase(it);
+        else ++it;
+    }
+}
+
 Style& Style::Display(dui::Display v)              { return SetU(Prop::Display, static_cast<uint32_t>(v)); }
 Style& Style::FlexDirection(dui::FlexDirection v)  { return SetU(Prop::FlexDirection, static_cast<uint32_t>(v)); }
-Style& Style::Width(float dip)                     { return SetF(Prop::Width, dip); }
-Style& Style::Height(float dip)                    { return SetF(Prop::Height, dip); }
+// 尺寸 DIP / 百分比互斥：设其一即撤掉本层的另一条，保证"后设者胜"
+Style& Style::Width(float dip)                     { Drop(Prop::WidthPercent);    return SetF(Prop::Width, dip); }
+Style& Style::Height(float dip)                    { Drop(Prop::HeightPercent);   return SetF(Prop::Height, dip); }
+Style& Style::WidthPercent(float percent)          { Drop(Prop::Width);           return SetF(Prop::WidthPercent, percent); }
+Style& Style::HeightPercent(float percent)         { Drop(Prop::Height);          return SetF(Prop::HeightPercent, percent); }
 Style& Style::TranslationX(float dip)              { return SetF(Prop::TranslationX, dip); }
 Style& Style::TranslationY(float dip)              { return SetF(Prop::TranslationY, dip); }
 Style& Style::Rotation(float deg)                  { return SetF(Prop::Rotation, deg); }
 Style& Style::Scale(float v)                       { return SetF(Prop::Scale, v); }
-Style& Style::MinWidth(float dip)                  { return SetF(Prop::MinWidth, dip); }
-Style& Style::MaxWidth(float dip)                  { return SetF(Prop::MaxWidth, dip); }
-Style& Style::MinHeight(float dip)                 { return SetF(Prop::MinHeight, dip); }
-Style& Style::MaxHeight(float dip)                 { return SetF(Prop::MaxHeight, dip); }
+Style& Style::MinWidth(float dip)                  { Drop(Prop::MinWidthPercent);  return SetF(Prop::MinWidth, dip); }
+Style& Style::MaxWidth(float dip)                  { Drop(Prop::MaxWidthPercent);  return SetF(Prop::MaxWidth, dip); }
+Style& Style::MinWidthPercent(float percent)       { Drop(Prop::MinWidth);         return SetF(Prop::MinWidthPercent, percent); }
+Style& Style::MaxWidthPercent(float percent)       { Drop(Prop::MaxWidth);         return SetF(Prop::MaxWidthPercent, percent); }
+Style& Style::MinHeight(float dip)                 { Drop(Prop::MinHeightPercent); return SetF(Prop::MinHeight, dip); }
+Style& Style::MaxHeight(float dip)                 { Drop(Prop::MaxHeightPercent); return SetF(Prop::MaxHeight, dip); }
+Style& Style::MinHeightPercent(float percent)      { Drop(Prop::MinHeight);        return SetF(Prop::MinHeightPercent, percent); }
+Style& Style::MaxHeightPercent(float percent)      { Drop(Prop::MaxHeight);        return SetF(Prop::MaxHeightPercent, percent); }
 Style& Style::FlexGrow(float v)                    { return SetF(Prop::FlexGrow, v); }
 Style& Style::FlexShrink(float v)                  { return SetF(Prop::FlexShrink, v); }
-Style& Style::FlexBasis(float dip)                 { return SetF(Prop::FlexBasis, dip); }
+Style& Style::FlexBasis(float dip)                 { Drop(Prop::FlexBasisPercent); return SetF(Prop::FlexBasis, dip); }
+Style& Style::FlexBasisPercent(float percent)      { Drop(Prop::FlexBasis);        return SetF(Prop::FlexBasisPercent, percent); }
+Style& Style::AspectRatio(float wOverH) {
+    StyleValue& v = Ensure(Prop::AspectRatio);
+    v.f = wOverH;
+    v.u = 0;   // 显式
+    return *this;
+}
+Style& Style::AspectRatio() {
+    StyleValue& v = Ensure(Prop::AspectRatio);
+    v.f = 0.f;
+    v.u = 1;   // 自动：取元素自身比例
+    return *this;
+}
 Style& Style::JustifyContent(dui::Justify v)       { return SetU(Prop::JustifyContent, static_cast<uint32_t>(v)); }
 Style& Style::AlignItems(dui::Align v)             { return SetU(Prop::AlignItems, static_cast<uint32_t>(v)); }
 Style& Style::AlignSelf(dui::Align v)              { return SetU(Prop::AlignSelf, static_cast<uint32_t>(v)); }
 Style& Style::FlexWrap(bool on)                    { return SetU(Prop::FlexWrap, on ? 1u : 0u); }
+Style& Style::AlignContent(dui::Justify v)         { return SetU(Prop::AlignContent, static_cast<uint32_t>(v)); }
 // Grid：占位声明让 Prop 在级联里可见，变长轨道实体存 vector（push_back 避免异常展开实例化）
 Style& Style::GridTemplateColumns(std::initializer_list<GridTrack> tracks) {
     gridCols_.clear();
@@ -106,10 +145,14 @@ Style& Style::GridTemplateRows(std::initializer_list<GridTrack> tracks) {
 }
 // 定位（04-Layout §4.3）：Left/Top/Right/Bottom 只对定位元素生效，Static 下忽略
 Style& Style::Position(dui::Position v)            { return SetU(Prop::Position, static_cast<uint32_t>(v)); }
-Style& Style::Left(float dip)                      { return SetF(Prop::Left, dip); }
-Style& Style::Top(float dip)                       { return SetF(Prop::Top, dip); }
-Style& Style::Right(float dip)                     { return SetF(Prop::Right, dip); }
-Style& Style::Bottom(float dip)                    { return SetF(Prop::Bottom, dip); }
+Style& Style::Left(float dip)                      { Drop(Prop::LeftPercent);   return SetF(Prop::Left, dip); }
+Style& Style::Top(float dip)                       { Drop(Prop::TopPercent);    return SetF(Prop::Top, dip); }
+Style& Style::Right(float dip)                     { Drop(Prop::RightPercent);  return SetF(Prop::Right, dip); }
+Style& Style::Bottom(float dip)                    { Drop(Prop::BottomPercent); return SetF(Prop::Bottom, dip); }
+Style& Style::LeftPercent(float percent)           { Drop(Prop::Left);          return SetF(Prop::LeftPercent, percent); }
+Style& Style::TopPercent(float percent)            { Drop(Prop::Top);           return SetF(Prop::TopPercent, percent); }
+Style& Style::RightPercent(float percent)          { Drop(Prop::Right);         return SetF(Prop::RightPercent, percent); }
+Style& Style::BottomPercent(float percent)         { Drop(Prop::Bottom);        return SetF(Prop::BottomPercent, percent); }
 // zIndex（04-Layout §4.3）：仅 Absolute 生效；负值可用，u 槽按 int32 位型存取
 Style& Style::ZIndex(int32_t v)                    { return SetU(Prop::ZIndex, static_cast<uint32_t>(v)); }
 Style& Style::Background(dui::Color c) {
@@ -170,6 +213,7 @@ Style& Style::Padding(float all) {
 
 Style& Style::Padding(const Thickness& t) {
     // Thickness 四边内嵌 StyleValue（f = left，extra = top/right/bottom）
+    Drop(Prop::PaddingPercent);
     StyleValue& v = Ensure(Prop::Padding);
     v.f = t.left;
     v.extra[0] = t.top;
@@ -183,7 +227,36 @@ Style& Style::Margin(float all) {
 }
 
 Style& Style::Margin(const Thickness& t) {
+    Drop(Prop::MarginPercent);
     StyleValue& v = Ensure(Prop::Margin);
+    v.f = t.left;
+    v.extra[0] = t.top;
+    v.extra[1] = t.right;
+    v.extra[2] = t.bottom;
+    return *this;
+}
+
+Style& Style::PaddingPercent(float all) {
+    return PaddingPercent(Thickness(all));
+}
+
+Style& Style::PaddingPercent(const Thickness& t) {
+    Drop(Prop::Padding);
+    StyleValue& v = Ensure(Prop::PaddingPercent);
+    v.f = t.left;
+    v.extra[0] = t.top;
+    v.extra[1] = t.right;
+    v.extra[2] = t.bottom;
+    return *this;
+}
+
+Style& Style::MarginPercent(float all) {
+    return MarginPercent(Thickness(all));
+}
+
+Style& Style::MarginPercent(const Thickness& t) {
+    Drop(Prop::Margin);
+    StyleValue& v = Ensure(Prop::MarginPercent);
     v.f = t.left;
     v.extra[0] = t.top;
     v.extra[1] = t.right;

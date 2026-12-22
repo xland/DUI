@@ -4,7 +4,7 @@
 //  旧档位 LRU 淘汰；不做跨尺度复用采样）
 //
 //  本模块只管 CPU 侧位图与页管理，不依赖 D3D/DWrite：
-//    · 光栅化由 TextEngine 注入回调（ClearType 子像素覆盖，10-Rendering §6.2）
+//    · 光栅化由 TextEngine 注入回调（灰度覆盖率进 RGBA8 四通道，10-Rendering §6.2）
 //    · 页位图由 App 层（Frame）同步到 Device 的 RGBA8 纹理
 // ============================================================================
 #pragma once
@@ -17,8 +17,7 @@
 
 namespace dui::text {
 
-// 图集页：pageSize × pageSize 的 RGBA8 位图（R/G/B = 三个子像素的覆盖率，
-// A = 三者的最大值，供预乘 alpha 混合使用），shelf（行式）打包。
+// 图集页：pageSize × pageSize 的 RGBA8 位图（R=G=B=A = 灰度覆盖率），shelf（行式）打包。
 // 页内字形全部被淘汰后整页释放，id 经 FreedPages 通知 Device 释放纹理。
 struct AtlasPage {
     uint32_t id = 0;
@@ -38,8 +37,7 @@ struct GlyphUV {
 
 class GlyphAtlas {
 public:
-    // 光栅回调：out = w*h*4 的 RGBA8（R/G/B = 子像素覆盖率，A = 最大覆盖率）；
-    // 光栅失败返回 false。phase 保留给灰度 AA 的 4 相位定位，ClearType 下恒 0。
+    // 光栅回调：out = w*h*4 的 RGBA8（灰度覆盖率，R=G=B=A）；
     using RasterFn = bool (*)(void* ctx, const void* fontFace, uint32_t glyphIndex,
                               uint32_t pixelSize, uint32_t phase,
                               std::vector<uint8_t>& out,

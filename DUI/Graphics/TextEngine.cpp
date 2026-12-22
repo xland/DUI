@@ -24,11 +24,9 @@ namespace {
 
 // 文本光栅化参数（对标 Qt Quick 6.11 / Skia(Chromium·Avalonia) 的 DirectWrite 路径）：
 //
-//  ① ClearType 子像素抗锯齿：DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE +
-//     DWRITE_TEXTURE_CLEARTYPE_3x1（每像素 3 字节 = 左/中/右子像素覆盖率）。
-//     灰度 AA（ALIASED_1x1）只有整像素覆盖，横向分辨率是子像素的 1/3，
-//     小字号汉字观感发虚；ClearType 把横向三倍的覆盖率交给渲染端逐通道混合。
-//     图集页为 RGBA8（R/G/B 覆盖，A = 最大值）。
+//  ① 光栅化仍走 ClearType（GDI 位图目标，带系统 gamma/对比度增强），但三通道
+//     覆盖率在入图集前合并为灰度覆盖率（见 RasterCb）：子像素逐通道混合与
+//     半透明/预乘合成冲突，白字压深底会出青/橙彩边（ADR-003 定为灰度 AA）。
 //
 //  ② 渲染模式：统一用 DWRITE_RENDERING_MODE_NATURAL（不做
 //     symmetrization）。
@@ -1054,6 +1052,11 @@ bool Engine::RasterCb(void* ctx, const void* face, uint32_t glyphIndex, uint32_t
     if (x1 <= x0 || y1 <= y0) return true;   // 空白字形：合法的无位图占位
 
     // DIB（32bpp BI_RGB）内存序 B,G,R,X → 图集 RGBA8
+    // ClearType 光栅出的是 R/G/B 三个子像素覆盖率；着色端逐通道混合在白字压深底
+    // 时会把左右子像素的覆盖差异放大成青/橙彩边（"本来是白色的字出现色差"），
+    // 也与透明窗口 / 预乘 Alpha 合成（ADR-003）冲突。这里把三通道覆盖率取平均
+    // 合并成灰度覆盖率，写进 R=G=B=A：保留 GDI 的 gamma 增强与 4 相位亚像素定位，
+    // 但混合结果不再有色相 —— 等同灰度 AA。
     const int gw = x1 - x0;
     const int gh = y1 - y0;
     out.resize(static_cast<size_t>(gw) * gh * 4);
@@ -1062,14 +1065,15 @@ bool Engine::RasterCb(void* ctx, const void* face, uint32_t glyphIndex, uint32_t
                            static_cast<size_t>(x0) * 4;
         uint8_t* d = out.data() + static_cast<size_t>(y) * gw * 4;
         for (int x = 0; x < gw; ++x, s += 4, d += 4) {
-            // 反解覆盖率：像素越暗 = 覆盖率越高。DIB 内存序 B,G,R → 图集 R,G,B
-            const uint8_t b = static_cast<uint8_t>(255u - s[0]);
-            const uint8_t g = static_cast<uint8_t>(255u - s[1]);
-            const uint8_t r = static_cast<uint8_t>(255u - s[2]);
-            d[0] = r;
-            d[1] = g;
-            d[2] = b;
-            d[3] = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            // 反解覆盖率：像素越暗 = 覆盖率越高。DIB 内存序 B,G,R
+            const uint32_t b = 255u - s[0];
+            const uint32_t g = 255u - s[1];
+            const uint32_t r = 255u - s[2];
+            const uint8_t cov = static_cast<uint8_t>((r + g + b + 1u) / 3u);
+            d[0] = cov;
+            d[1] = cov;
+            d[2] = cov;
+            d[3] = cov;
         }
     }
 

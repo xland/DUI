@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <string>
 
@@ -181,7 +182,7 @@ struct PSOutG {
     float4 cov   : SV_Target1;   // 覆盖率：混合的 dst 因子取 1 - cov（dual-source）
 };
 PSOutG PSMain(PSInG i) {
-    const float4 t = g_atlas.Sample(g_sampler, i.uv);   // R/G/B = 左/中/右子像素覆盖率，A = 最大值
+    const float4 t = g_atlas.Sample(g_sampler, i.uv);   // 灰度覆盖率（R=G=B=A，见 TextEngine RasterCb）
     const float clipCov = UnitClipCoverage(i.svpos.xy);
     PSOutG o;
     o.color = float4(i.color.rgb * i.color.a * t.rgb * clipCov,
@@ -558,6 +559,417 @@ bool MapPaintOpToProgram(PaintOp op, ProgramId id, String& error) {
     g_opProgram[raw] = id;
     return true;
 }
+
+// ---------------------------------------------------------------------------
+// 内建绘制程序（Image / Mosaic / Poly）
+//
+// dui::Image 等 UI 元素和 Painter::AddImageQuad / AddMosaicQuad /
+// AddPolygon 仍发内建 op（3/5/6），但渲染期统一走运行时绘制程序管线；
+// 这里提供三个默认程序并自动映射，设备 Init 时自动启用。
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr float kUnitSx[4] = {-1.f, 1.f, 1.f, -1.f};
+constexpr float kUnitSy[4] = {-1.f, -1.f, 1.f, 1.f};
+
+constexpr char kVSImageProg[] = R"(
+struct VSIn {
+    float2 pos   : POSITION;
+    float2 uv    : TEXCOORD0;
+    float2 local : TEXCOORD1;
+    float2 a     : TEXCOORD2;
+    float2 b     : TEXCOORD3;
+    float  mr    : TEXCOORD4;
+    float4 color : COLOR;
+};
+struct VSOut {
+    float4 svpos : SV_Position;
+    float2 uv    : TEXCOORD0;
+    float2 local : TEXCOORD1;
+    float2 a     : TEXCOORD2;
+    float2 b     : TEXCOORD3;
+    float  mr    : TEXCOORD4;
+    float4 color : COLOR;
+};
+cbuffer PerFrame : register(b0) {
+    float2 g_rtSize;
+}
+VSOut VSMain(VSIn i) {
+    VSOut o;
+    o.svpos = float4(i.pos.x / g_rtSize.x * 2.0 - 1.0,
+                     1.0 - i.pos.y / g_rtSize.y * 2.0, 0.0, 1.0);
+    o.uv = i.uv; o.local = i.local; o.a = i.a; o.b = i.b; o.mr = i.mr;
+    o.color = i.color;
+    return o;
+}
+)";
+
+constexpr char kPSImageProg[] = R"(
+Texture2D g_tex : register(t0);
+SamplerState g_sampler : register(s0);
+struct PSIn {
+    float4 svpos : SV_Position;
+    float2 uv    : TEXCOORD0;
+    float2 local : TEXCOORD1;
+    float2 a     : TEXCOORD2;
+    float2 b     : TEXCOORD3;
+    float  mr    : TEXCOORD4;
+    float4 color : COLOR;
+};
+float sdSegment(float2 p, float2 a, float2 b) {
+    float2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+float4 PSMain(PSIn i) : SV_Target {
+    float cov = UnitClipCoverage(i.svpos.xy);
+    if (i.mr > 0.0) {
+        float d = sdSegment(i.local, i.a, i.b) - i.mr;
+        cov *= 1.0 - smoothstep(-0.5, 0.5, d);
+    }
+    float4 t = g_tex.Sample(g_sampler, i.uv);   // BGRA8（straight alpha）
+    float a = t.a * i.color.a * cov;
+    return float4(t.rgb * i.color.rgb * a, a);   // straight → 预乘（ADR-013）
+}
+)";
+
+constexpr char kVSMosaicProg[] = R"(
+struct VSIn {
+    float2 pos   : POSITION;
+    float2 uv    : TEXCOORD0;
+    float2 local : TEXCOORD1;
+    float4 s     : TEXCOORD2;
+    float2 k     : TEXCOORD3;
+    float4 ab    : TEXCOORD4;
+    float  mr    : TEXCOORD5;
+    float4 color : COLOR;
+};
+struct VSOut {
+    float4 svpos : SV_Position;
+    float2 uv    : TEXCOORD0;
+    float2 local : TEXCOORD1;
+    float4 s     : TEXCOORD2;
+    float2 k     : TEXCOORD3;
+    float4 ab    : TEXCOORD4;
+    float  mr    : TEXCOORD5;
+    float4 color : COLOR;
+};
+cbuffer PerFrame : register(b0) {
+    float2 g_rtSize;
+}
+VSOut VSMain(VSIn i) {
+    VSOut o;
+    o.svpos = float4(i.pos.x / g_rtSize.x * 2.0 - 1.0,
+                     1.0 - i.pos.y / g_rtSize.y * 2.0, 0.0, 1.0);
+    o.uv = i.uv; o.local = i.local; o.s = i.s; o.k = i.k; o.ab = i.ab;
+    o.mr = i.mr; o.color = i.color;
+    return o;
+}
+)";
+
+constexpr char kPSMosaicProg[] = R"(
+Texture2D g_tex : register(t0);
+SamplerState g_sampler : register(s0);
+struct PSIn {
+    float4 svpos : SV_Position;
+    float2 uv    : TEXCOORD0;
+    float2 local : TEXCOORD1;
+    float4 s     : TEXCOORD2;
+    float2 k     : TEXCOORD3;
+    float4 ab    : TEXCOORD4;
+    float  mr    : TEXCOORD5;
+    float4 color : COLOR;
+};
+float sdSegment(float2 p, float2 a, float2 b) {
+    float2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+float4 PSMain(PSIn i) : SV_Target {
+    float cov = UnitClipCoverage(i.svpos.xy);
+    if (i.mr > 0.0) {
+        float d = sdSegment(i.local, i.ab.xy, i.ab.zw) - i.mr;
+        cov *= 1.0 - smoothstep(-0.5, 0.5, d);
+    }
+    float2 src = float2(i.s.xy + i.uv.x * (i.s.z - i.s.x),
+                        i.s.y + i.uv.y * (i.s.w - i.s.y));
+    float2 ku = max(i.k, float2(1e-5, 1e-5));
+    float2 center = (floor(src / ku) + 0.5) * ku;   // 全局对齐块网格
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            float2 off = (float2((float)x, (float)y) + 0.5) / 4.0 - 0.5;
+            sum += g_tex.Sample(g_sampler, center + off * ku);
+        }
+    }
+    float4 t = sum / 16.0;
+    float a = t.a * i.color.a * cov;
+    return float4(t.rgb * i.color.rgb * a, a);
+}
+)";
+
+constexpr char kVSPolyProg[] = R"(
+struct VSIn {
+    float2 pos   : POSITION;
+    float2 local : TEXCOORD0;
+    float4 v0    : TEXCOORD1;
+    float4 v1    : TEXCOORD2;
+    float4 v2    : TEXCOORD3;
+    float4 v3    : TEXCOORD4;
+    float2 hc    : TEXCOORD5;
+    float4 color : COLOR;
+};
+struct VSOut {
+    float4 svpos : SV_Position;
+    float2 local : TEXCOORD0;
+    float4 v0    : TEXCOORD1;
+    float4 v1    : TEXCOORD2;
+    float4 v2    : TEXCOORD3;
+    float4 v3    : TEXCOORD4;
+    float2 hc    : TEXCOORD5;
+    float4 color : COLOR;
+};
+cbuffer PerFrame : register(b0) {
+    float2 g_rtSize;
+}
+VSOut VSMain(VSIn i) {
+    VSOut o;
+    o.svpos = float4(i.pos.x / g_rtSize.x * 2.0 - 1.0,
+                     1.0 - i.pos.y / g_rtSize.y * 2.0, 0.0, 1.0);
+    o.local = i.local; o.v0 = i.v0; o.v1 = i.v1; o.v2 = i.v2; o.v3 = i.v3;
+    o.hc = i.hc; o.color = i.color;
+    return o;
+}
+)";
+
+constexpr char kPSPolyProg[] = R"(
+struct PSIn {
+    float4 svpos : SV_Position;
+    float2 local : TEXCOORD0;
+    float4 v0    : TEXCOORD1;
+    float4 v1    : TEXCOORD2;
+    float4 v2    : TEXCOORD3;
+    float4 v3    : TEXCOORD4;
+    float2 hc    : TEXCOORD5;
+    float4 color : COLOR;
+};
+float sdSegment(float2 p, float2 a, float2 b) {
+    float2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+float4 PSMain(PSIn i) : SV_Target {
+    float2 pts[8];
+    pts[0] = i.v0.xy; pts[1] = i.v0.zw;
+    pts[2] = i.v1.xy; pts[3] = i.v1.zw;
+    pts[4] = i.v2.xy; pts[5] = i.v2.zw;
+    pts[6] = i.v3.xy; pts[7] = i.v3.zw;
+    int n = (int)(i.hc.y + 0.5);
+    float dmin = 1e9;
+    bool inside = false;
+    for (int k = 0; k < n; ++k) {
+        int j = (k + 1) % n;
+        float2 a = pts[k];
+        float2 b = pts[j];
+        dmin = min(dmin, sdSegment(i.local, a, b));
+        bool cond = ((a.y > i.local.y) != (b.y > i.local.y));
+        if (cond) {
+            float xint = a.x + (i.local.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if (i.local.x < xint) inside = !inside;
+        }
+    }
+    float d = inside ? -dmin : dmin;
+    if (i.hc.x > 0.0) d = abs(d) - i.hc.x;
+    float cov = (1.0 - smoothstep(-0.5, 0.5, d)) * UnitClipCoverage(i.svpos.xy);
+    float a = i.color.a * cov;
+    return float4(i.color.rgb * a, a);
+}
+)";
+
+void EmitImageQuad(const EmitContext& e) {
+    const PaintCommand& c = e.cmd;
+    const PaintState& st = e.state;
+    const float s = e.scale;
+    const float x0 = std::round((c.p[0] + st.originDipX) * s);
+    const float y0 = std::round((c.p[1] + st.originDipY) * s);
+    const float x1 = std::round((c.p[0] + st.originDipX + c.p[2]) * s);
+    const float y1 = std::round((c.p[1] + st.originDipY + c.p[3]) * s);
+    const float w = x1 - x0, h = y1 - y0;
+    if (w <= 0.f || h <= 0.f) {
+        std::memset(e.out, 0, static_cast<size_t>(e.stride) * 4);
+        return;
+    }
+    const float hw = w * 0.5f, hh = h * 0.5f;
+    const float u0 = c.p[4], v0 = c.p[5], du = c.p[6], dv = c.p[7];
+    const float cxPx = (x0 + x1) * 0.5f, cyPx = (y0 + y1) * 0.5f;
+    const float cax = (c.p[8] + st.originDipX) * s - cxPx;
+    const float cay = (c.p[9] + st.originDipY) * s - cyPx;
+    const float cbx = (c.p[10] + st.originDipX) * s - cxPx;
+    const float cby = (c.p[11] + st.originDipY) * s - cyPx;
+    const float mr = c.p[12] * s;
+    ImageVertex* v = reinterpret_cast<ImageVertex*>(e.out);
+    for (int i = 0; i < 4; ++i) {
+        const Vec2 q = e.X(x0 + (kUnitSx[i] < 0.f ? 0.f : w),
+                           y0 + (kUnitSy[i] < 0.f ? 0.f : h));
+        v[i] = ImageVertex{q.x, q.y,
+                           kUnitSx[i] < 0.f ? u0 : u0 + du,
+                           kUnitSy[i] < 0.f ? v0 : v0 + dv,
+                           kUnitSx[i] * hw, kUnitSy[i] * hh,
+                           cax, cay, cbx, cby, mr, c.color};
+    }
+}
+
+void EmitMosaicQuad(const EmitContext& e) {
+    const PaintCommand& c = e.cmd;
+    const float s = e.scale;
+    const float x = (c.p[0] + e.state.originDipX) * s;
+    const float y = (c.p[1] + e.state.originDipY) * s;
+    const float w = c.p[2] * s, h = c.p[3] * s;
+    const float hw = w * 0.5f, hh = h * 0.5f;
+    const float cxDip = c.p[0] + c.p[2] * 0.5f;
+    const float cyDip = c.p[1] + c.p[3] * 0.5f;
+    const float cax = (c.p[10] - cxDip) * s, cay = (c.p[11] - cyDip) * s;
+    const float cbx = (c.p[12] - cxDip) * s, cby = (c.p[13] - cyDip) * s;
+    const float mr = c.p[14] * s;
+    MosaicVertex* v = reinterpret_cast<MosaicVertex*>(e.out);
+    for (int i = 0; i < 4; ++i) {
+        const Vec2 q = e.X(x + (kUnitSx[i] < 0.f ? 0.f : w),
+                           y + (kUnitSy[i] < 0.f ? 0.f : h));
+        v[i] = MosaicVertex{q.x, q.y,
+                            kUnitSx[i] < 0.f ? 0.f : 1.f,
+                            kUnitSy[i] < 0.f ? 0.f : 1.f,
+                            kUnitSx[i] * hw, kUnitSy[i] * hh,
+                            c.p[4], c.p[5], c.p[6], c.p[7],
+                            c.p[8], c.p[9],
+                            cax, cay, cbx, cby, mr, c.color};
+    }
+}
+
+void EmitPolyQuad(const EmitContext& e) {
+    const PaintCommand& c = e.cmd;
+    const int n = static_cast<int>(c.p[0] + 0.5f);
+    if (n < 3 || n > kMaxPolyVerts || e.polyVerts == nullptr ||
+        c.resource + static_cast<uint32_t>(n) > e.polyVerts->size()) {
+        std::memset(e.out, 0, static_cast<size_t>(e.stride) * 4);
+        return;
+    }
+    const std::vector<Vec2>& pool = *e.polyVerts;
+    const uint32_t base = c.resource;
+    const float cx = c.p[6], cy = c.p[7];
+    const float qhw = (c.p[4] - c.p[2]) * 0.5f + 1.f;
+    const float qhh = (c.p[5] - c.p[3]) * 0.5f + 1.f;
+    float vv[16] = {};
+    for (int k = 0; k < n; ++k) {
+        vv[k * 2] = pool[base + k].x - cx;
+        vv[k * 2 + 1] = pool[base + k].y - cy;
+    }
+    PolyVertex* v = reinterpret_cast<PolyVertex*>(e.out);
+    for (int i = 0; i < 4; ++i) {
+        const Vec2 q = e.X(cx + kUnitSx[i] * qhw, cy + kUnitSy[i] * qhh);
+        PolyVertex pv{};
+        pv.x = q.x; pv.y = q.y;
+        pv.lx = kUnitSx[i] * qhw; pv.ly = kUnitSy[i] * qhh;
+        pv.v0x = vv[0];  pv.v0y = vv[1];  pv.v0z = vv[2];  pv.v0w = vv[3];
+        pv.v1x = vv[4];  pv.v1y = vv[5];  pv.v1z = vv[6];  pv.v1w = vv[7];
+        pv.v2x = vv[8];  pv.v2y = vv[9];  pv.v2z = vv[10]; pv.v2w = vv[11];
+        pv.v3x = vv[12]; pv.v3y = vv[13]; pv.v3z = vv[14]; pv.v3w = vv[15];
+        pv.halfStroke = c.p[1];
+        pv.count = static_cast<float>(n);
+        pv.color = c.color;
+        v[i] = pv;
+    }
+}
+
+void AddAttrib(PaintProgramDesc& d, const char* sem, uint8_t index, AttribFormat fmt,
+               uint16_t offset) {
+    VertexAttrib a;
+    a.semantic = sem;
+    a.index = index;
+    a.format = fmt;
+    a.offset = offset;
+    d.attribs.push_back(a);
+}
+
+ProgramId g_builtinImage = kInvalidProgram;
+ProgramId g_builtinMosaic = kInvalidProgram;
+ProgramId g_builtinPoly = kInvalidProgram;
+
+void EnsureBuiltinPrograms() {
+    if (g_builtinImage != kInvalidProgram) return;
+    String err;
+
+    {
+        PaintProgramDesc d;
+        d.name = "dui.image";
+        d.stride = static_cast<uint32_t>(sizeof(ImageVertex));
+        d.vs = kVSImageProg;
+        d.ps = kPSImageProg;
+        d.blend = ProgramBlend::Premultiplied;
+        d.sampler = ProgramSampler::LinearClamp;
+        d.usesTexture = true;
+        d.emit = &EmitImageQuad;
+        AddAttrib(d, "POSITION", 0, AttribFormat::Float2, offsetof(ImageVertex, x));
+        AddAttrib(d, "TEXCOORD", 0, AttribFormat::Float2, offsetof(ImageVertex, u));
+        AddAttrib(d, "TEXCOORD", 1, AttribFormat::Float2, offsetof(ImageVertex, lx));
+        AddAttrib(d, "TEXCOORD", 2, AttribFormat::Float2, offsetof(ImageVertex, ax));
+        AddAttrib(d, "TEXCOORD", 3, AttribFormat::Float2, offsetof(ImageVertex, bx));
+        AddAttrib(d, "TEXCOORD", 4, AttribFormat::Float, offsetof(ImageVertex, mr));
+        AddAttrib(d, "COLOR", 0, AttribFormat::UByte4Norm, offsetof(ImageVertex, color));
+        g_builtinImage = RegisterPaintProgram(d, err);
+        if (g_builtinImage != kInvalidProgram &&
+            g_opProgram[static_cast<uint32_t>(PaintOp::Image)] == kInvalidProgram)
+            MapPaintOpToProgram(PaintOp::Image, g_builtinImage, err);
+    }
+    {
+        PaintProgramDesc d;
+        d.name = "dui.mosaic";
+        d.stride = static_cast<uint32_t>(sizeof(MosaicVertex));
+        d.vs = kVSMosaicProg;
+        d.ps = kPSMosaicProg;
+        d.blend = ProgramBlend::Premultiplied;
+        d.sampler = ProgramSampler::LinearClamp;
+        d.usesTexture = true;
+        d.emit = &EmitMosaicQuad;
+        AddAttrib(d, "POSITION", 0, AttribFormat::Float2, offsetof(MosaicVertex, x));
+        AddAttrib(d, "TEXCOORD", 0, AttribFormat::Float2, offsetof(MosaicVertex, u));
+        AddAttrib(d, "TEXCOORD", 1, AttribFormat::Float2, offsetof(MosaicVertex, lx));
+        AddAttrib(d, "TEXCOORD", 2, AttribFormat::Float4, offsetof(MosaicVertex, s0));
+        AddAttrib(d, "TEXCOORD", 3, AttribFormat::Float2, offsetof(MosaicVertex, ku));
+        AddAttrib(d, "TEXCOORD", 4, AttribFormat::Float4, offsetof(MosaicVertex, ax));
+        AddAttrib(d, "TEXCOORD", 5, AttribFormat::Float, offsetof(MosaicVertex, mr));
+        AddAttrib(d, "COLOR", 0, AttribFormat::UByte4Norm, offsetof(MosaicVertex, color));
+        g_builtinMosaic = RegisterPaintProgram(d, err);
+        if (g_builtinMosaic != kInvalidProgram &&
+            g_opProgram[static_cast<uint32_t>(PaintOp::Mosaic)] == kInvalidProgram)
+            MapPaintOpToProgram(PaintOp::Mosaic, g_builtinMosaic, err);
+    }
+    {
+        PaintProgramDesc d;
+        d.name = "dui.poly";
+        d.stride = static_cast<uint32_t>(sizeof(PolyVertex));
+        d.vs = kVSPolyProg;
+        d.ps = kPSPolyProg;
+        d.blend = ProgramBlend::Premultiplied;
+        d.sampler = ProgramSampler::None;
+        d.usesTexture = false;
+        d.emit = &EmitPolyQuad;
+        AddAttrib(d, "POSITION", 0, AttribFormat::Float2, offsetof(PolyVertex, x));
+        AddAttrib(d, "TEXCOORD", 0, AttribFormat::Float2, offsetof(PolyVertex, lx));
+        AddAttrib(d, "TEXCOORD", 1, AttribFormat::Float4, offsetof(PolyVertex, v0x));
+        AddAttrib(d, "TEXCOORD", 2, AttribFormat::Float4, offsetof(PolyVertex, v1x));
+        AddAttrib(d, "TEXCOORD", 3, AttribFormat::Float4, offsetof(PolyVertex, v2x));
+        AddAttrib(d, "TEXCOORD", 4, AttribFormat::Float4, offsetof(PolyVertex, v3x));
+        AddAttrib(d, "TEXCOORD", 5, AttribFormat::Float2, offsetof(PolyVertex, halfStroke));
+        AddAttrib(d, "COLOR", 0, AttribFormat::UByte4Norm, offsetof(PolyVertex, color));
+        g_builtinPoly = RegisterPaintProgram(d, err);
+        if (g_builtinPoly != kInvalidProgram &&
+            g_opProgram[static_cast<uint32_t>(PaintOp::Poly)] == kInvalidProgram)
+            MapPaintOpToProgram(PaintOp::Poly, g_builtinPoly, err);
+    }
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Painter
@@ -1439,6 +1851,18 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
         return false;
     }
 
+    // 内建绘制程序（Image/Mosaic/Poly）：注册并默认启用，UI 层的 dui::Image 等
+    // 内建指令才有对应 shader 可画。
+    EnsureBuiltinPrograms();
+    {
+        const ProgramId builtins[3] = {g_builtinImage, g_builtinMosaic, g_builtinPoly};
+        for (int i = 0; i < 3; ++i) {
+            if (builtins[i] == kInvalidProgram) continue;
+            String err;
+            EnablePaintProgram(builtins[i], false, err);
+        }
+    }
+
     return CreateSizeDependent(Vec2{w, h}, error);
 }
 
@@ -1625,20 +2049,28 @@ bool Device::RenderToTarget(const DrawUnit* units, uint32_t unitCount, float sca
                 }
             } else if (c.op == static_cast<uint32_t>(PaintOp::Image)) {
                 // 独立顶点格式：位置 + 源 uv + 局部坐标 + 胶囊遮罩
-                const float x = (c.p[0] + st.originDipX) * scale;
-                const float y = (c.p[1] + st.originDipY) * scale;
-                const float w = c.p[2] * scale, h = c.p[3] * scale;
+                // 四边对齐到整数物理像素（与 Rect / ShadowRoundRect 同口径）：
+                // 图像落点若是小数像素（如 2 DIP 边框在 125% 下 = 2.5px），整幅图
+                // 会被线性采样重采而发糊，且边缘向一侧多溢 1 像素，把相邻的边框
+                // 挤窄（表现为左右 / 上下边框粗细不一）。
+                const float x0 = std::round((c.p[0] + st.originDipX) * scale);
+                const float y0 = std::round((c.p[1] + st.originDipY) * scale);
+                const float x1 = std::round((c.p[0] + st.originDipX + c.p[2]) * scale);
+                const float y1 = std::round((c.p[1] + st.originDipY + c.p[3]) * scale);
+                const float w = x1 - x0, h = y1 - y0;
+                if (w <= 0.f || h <= 0.f) continue;
                 const float hw = w * 0.5f, hh = h * 0.5f;
                 const float u0 = c.p[4], v0 = c.p[5], du = c.p[6], dv = c.p[7];
-                // 胶囊遮罩：线段两端相对 quad 中心（物理像素）
-                const float cxDip = c.p[0] + c.p[2] * 0.5f;
-                const float cyDip = c.p[1] + c.p[3] * 0.5f;
-                const float cax = (c.p[8] - cxDip) * scale, cay = (c.p[9] - cyDip) * scale;
-                const float cbx = (c.p[10] - cxDip) * scale, cby = (c.p[11] - cyDip) * scale;
+                // 胶囊遮罩：线段两端相对 quad 中心（物理像素，中心取吸附后的 quad 中心）
+                const float cxPx = (x0 + x1) * 0.5f, cyPx = (y0 + y1) * 0.5f;
+                const float cax = (c.p[8] + st.originDipX) * scale - cxPx;
+                const float cay = (c.p[9] + st.originDipY) * scale - cyPx;
+                const float cbx = (c.p[10] + st.originDipX) * scale - cxPx;
+                const float cby = (c.p[11] + st.originDipY) * scale - cyPx;
                 const float mr = c.p[12] * scale;
                 ImageVertex* v = reinterpret_cast<ImageVertex*>(out);
                 for (int i = 0; i < 4; ++i) {
-                    const Vec2 q = Xf(x + (kSx[i] < 0.f ? 0.f : w), y + (kSy[i] < 0.f ? 0.f : h));
+                    const Vec2 q = Xf(x0 + (kSx[i] < 0.f ? 0.f : w), y0 + (kSy[i] < 0.f ? 0.f : h));
                     v[i] = ImageVertex{q.x, q.y,
                                        kSx[i] < 0.f ? u0 : u0 + du,
                                        kSy[i] < 0.f ? v0 : v0 + dv,

@@ -47,11 +47,16 @@ void ApplyWindowCorner(HWND hwnd, WindowCorner corner) {
 }
 
 // 无边框窗口的 DWM 阴影 / 去系统边框色（圆角由 ApplyWindowCorner 对所有窗口统一处理）
-void ApplyDwmFrame(HWND hwnd) {
-    // 把"边框"扩展给 DWM：负边距 = 四周各扩展 1px → DWM 在窗口外侧画投影。
-    // （WS_POPUP 窗口本身没有系统阴影，靠这个扩展边框拿到。）
-    MARGINS margins{-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(hwnd, &margins);
+// extendFrame = false（透明窗口）：不扩展 DWM 边框。实测 DwmExtendFrameIntoClientArea(-1)
+// 会让透明窗口里交换链 alpha=0 的区域被 DWM 画成不透明白色（桌面透不出来），
+// 只有不扩展边框，透明区域才能正常透视桌面；代价是无边框透明窗口没有系统阴影。
+void ApplyDwmFrame(HWND hwnd, bool extendFrame) {
+    if (extendFrame) {
+        // 把"边框"扩展给 DWM：负边距 = 四周各扩展 1px → DWM 在窗口外侧画投影。
+        // （WS_POPUP 窗口本身没有系统阴影，靠这个扩展边框拿到。）
+        MARGINS margins{-1, -1, -1, -1};
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
 
     // Win11：去掉系统 1px 边框色（属性值在 Win10 SDK 无常量，手写）
     const DWORD kBorderColor = 34;        // DWMWA_BORDER_COLOR
@@ -137,7 +142,9 @@ bool NativeWindow::Create(const WindowOptions& o,
         exStyle |= kExStyleBorderless;   // WS_EX_APPWINDOW
     }
     if (o.noActivate)   exStyle |= WS_EX_NOACTIVATE;
-    if (o.mouseThrough) exStyle |= WS_EX_TRANSPARENT;
+    // 鼠标穿透必须同时带 WS_EX_LAYERED：仅 WS_EX_TRANSPARENT 对普通（非分层）
+    // 顶层窗口不参与系统命中测试，事件仍会落到本窗口上。
+    if (o.mouseThrough) exStyle |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
 
     // 先按 96dpi 占位尺寸创建（隐藏），拿到真实显示器 DPI 后再定最终尺寸，
     // 中间过程不可见（App.h OnCreate 契约：构建期间窗口不可见）。
@@ -150,6 +157,7 @@ bool NativeWindow::Create(const WindowOptions& o,
         error = L"CreateWindowExW failed (code " + std::to_wstring(GetLastError()) + L")";
         return false;
     }
+    if (o.mouseThrough) SetLayeredWindowAttributes(hwnd_, 0, 255, LWA_ALPHA);
 
     // OLE 拖放目标（M5.85）：RegisterDragDrop 提供 Enter/Over/Leave 悬停阶段，
     // 用于 RichEditor 显示插入光标预览。宿主线程已在 EnsureUiCom 建立 STA。
@@ -172,7 +180,7 @@ bool NativeWindow::Create(const WindowOptions& o,
     ApplyWindowCorner(hwnd_, o.corner);
 
     // 无边框：阴影由 DWM 提供（WS_POPUP 没有系统阴影）
-    if (borderless_) ApplyDwmFrame(hwnd_);
+    if (borderless_) ApplyDwmFrame(hwnd_, !o.transparent);
 
     // 依赖 HWND 的两项：在固定尺寸 / DWM 之后应用，显示之前生效。
     if (o.topmost)            SetTopmost(true);
@@ -195,11 +203,18 @@ void NativeWindow::SetTopmost(bool on) {
 
 void NativeWindow::SetMouseThrough(bool on) {
     if (hwnd_ == nullptr) return;
-    // 改 exStyle 后必须带 SWP_FRAMECHANGED 才生效；其余位保持几何 / z-order / 焦点不变。
+    // 鼠标穿透必须同时带 WS_EX_LAYERED：仅 WS_EX_TRANSPARENT 对普通（非分层）
+    // 顶层窗口不参与系统命中测试，事件仍会落到本窗口上。分层窗口保持整窗
+    // 不透明（LWA_ALPHA=255），视觉仍由 DirectComposition 交换链决定。
     const LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
-    const LONG_PTR next = on ? (ex | WS_EX_TRANSPARENT) : (ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
-    if (next == ex) return;
-    SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, next);
+    const LONG_PTR mask = static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_LAYERED);
+    const LONG_PTR next = on ? (ex | mask) : (ex & ~mask);
+    if (on) {
+        if (GetCapture() == hwnd_) ReleaseCapture();
+    }
+    if (next != ex) SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, next);
+    if (on) SetLayeredWindowAttributes(hwnd_, 0, 255, LWA_ALPHA);
+    // 改 exStyle 后必须带 SWP_FRAMECHANGED 才生效；其余位保持几何 / z-order / 焦点不变。
     SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }

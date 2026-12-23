@@ -372,7 +372,14 @@ public:
         // visible: false → 占位但不画（子树里显式设可见的元素仍画）
         const bool hidden = e->Hidden();
 
-        if (!hidden) DrawBackground(e, ctx);
+        if (!hidden) {
+            DrawBackground(e, ctx);
+            // 边框紧跟背景绘制（阴影 → 背景 → 边框 → 自身内容 → 子元素 → 脱离流子项，
+            // 见 Doc/CustomCtrl.md §2.3 / ADR-030）：后画的子元素（含向上溢出边框盒的
+            // 浮层，如提示标签）可以正常盖住父边框。
+            painter_->SetOpacity(elemAlpha);
+            DrawBorder(e, ctx);
+        }
 
         ClipState st;
         if (clipped) st = BeginClip(clipRect, clipRadii, elemAlpha);
@@ -398,13 +405,6 @@ public:
         }
 
         if (clipped) EndClip(st);
-
-        // 边框画在子元素之后（背景/阴影/文字/子树之后）：见 DrawBackground 尾注。
-        // 仍画在 PaintOverlay 之前 —— 元素自己的 overlay（滚动条等）压在边框上。
-        if (!hidden) {
-            painter_->SetOpacity(elemAlpha);
-            DrawBorder(e, ctx);
-        }
 
         // Overlay：画在元素内容之上、裁剪之外（父级上下文）——贴边缘的滚动条等。
         // 与 CollectScroller 画 Scroller 滚动条同一层：坐标是父单元空间。
@@ -575,7 +575,7 @@ private:
         const StyleValue bc = ResolveProperty(e, Prop::BorderColor, ctx);
         if (bc.u == 0) return;                    // 透明 = 无边框
         // 边框宽量化到整物理像素：与布局侧（ElementBorderBox）同一口径 →
-        // 四边等厚，且带的内缘恰好是内容盒起点（子项压不到边框）。
+        // 四边等厚，且带的内缘恰好是内容盒起点（正常流内子项不越界压到边框）。
         const Thickness bw = QuantizeBorderWidth(
             ValueAsThickness(ResolveProperty(e, Prop::BorderWidth, ctx)), scale_);
         if (bw.left <= 0.f && bw.top <= 0.f && bw.right <= 0.f && bw.bottom <= 0.f) return;
@@ -592,7 +592,7 @@ private:
                 // 实线边框走像素对齐的边框带（圆角与方角同一条路径）：
                 //   外缘 = round(盒边 * scale) → 与背景填充同一条边界，接缝不露底色；
                 //   带宽 = 四边里最窄的物理内缩 = 整物理像素 → 四边一样厚；
-                //   内缘 ≤ 内容盒起点 → 子项（按钮 hover 背景）压不到边框。
+                //   内缘 ≤ 内容盒起点 → 正常流内子项不越界压到边框。
                 painter_->StrokeBorderBand(b, r, w, col, scale_);
                 return;
             }
@@ -623,7 +623,7 @@ private:
             if (style == 0) {
                 // 实线分边同样用填充带（Rect 图元在发射期把边界取整到整物理像素）：
                 // 带的内缘 = round((盒边 + 该边边框宽) * scale)，与布局的内容盒起点
-                // 同一口径 → 子项压不到边框；四条带互不重叠，角部由上/下带覆盖。
+                // 同一口径 → 正常流内子项不越界压到边框；四条带互不重叠，角部由上/下带覆盖。
                 const CornerRadii none{};
                 const float midH = b.h - bw.top - bw.bottom;
                 switch (i) {
@@ -719,15 +719,18 @@ private:
                 painter_->FillRoundedRect(e->Bounds(), radii, bg.u, 1.f, scale_);
             }
         }
-        // 边框不在这里画：Collect 在子元素之后调 DrawBorder —— 容器边框是
-        // "框住内容"的语义，溢出内容盒的子项（按钮 hover 背景、自绘图形）一律
-        // 盖不住它。与 DrawBorder 注释里"子项压不到边框"的既有约定一致，
-        // 由管线保证，而不是依赖布局恰好不溢出。
+        // 边框在背景之后、子元素之前画（见 DrawBackground 尾注）：溢出到边框带上的
+        // 子项（浮层提示等）能盖住边框；布局是 BorderBox-only，常规内容仍不越界。
     }
 
     void CollectScroller(Scroller* sc, const StyleContext& ctx, uint32_t depth, float alpha) {
-        // 容器自身背景（不随内容滚动）
-        if (!sc->Hidden()) DrawBackground(sc, ctx);
+        // 容器自身背景（不随内容滚动）；边框紧跟背景、在内容之前画，
+        // 与 Collect 同一顺序（背景 → 边框 → 内容/子元素）。
+        if (!sc->Hidden()) {
+            DrawBackground(sc, ctx);
+            painter_->SetOpacity(alpha);
+            DrawBorder(sc, ctx);
+        }
 
         // 封存当前单元：父级已画部分到此为止
         Commit();
@@ -781,13 +784,6 @@ private:
         origin_ = savedOrigin;
         clipPx_ = savedClip;
         clipShape_ = savedShape;
-
-        // 边框画在滚动内容之后（与 Collect 同一语义：子项盖不住容器边框）。
-        // alpha 已含 Scroller 自身 opacity（Collect 传进来的是 elemAlpha）。
-        if (!sc->Hidden()) {
-            painter_->SetOpacity(alpha);
-            DrawBorder(sc, ctx);
-        }
 
         // 滚动条：压在内容之上
         if (!sc->Hidden()) sc->PaintScrollBars(*painter_, scale_);

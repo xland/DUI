@@ -392,7 +392,9 @@ struct ImageTexture {
     uint32_t id = 0;              // GPU 纹理 id
     uint32_t width = 0;
     uint32_t height = 0;
-    std::vector<uint8_t> pixels; // BGRA8（straight alpha），行序自上而下
+    // BGRA8（straight alpha），行序自上而下。共享持有：外部（如截图底图的 Raster）
+    // 可与纹理共用同一份像素缓冲，避免整屏图像在 CPU 侧存两份。
+    std::shared_ptr<std::vector<uint8_t>> pixels;
     bool dirty = true;            // 待上传
 };
 
@@ -402,6 +404,9 @@ public:
 
     // 登记纹理（CPU 像素已就绪）→ 返回控件持有的句柄
     std::shared_ptr<ImageTexture> Register(uint32_t w, uint32_t h, std::vector<uint8_t>&& pixels);
+    // 登记纹理，像素缓冲与外部共享（不复制）：调用方持有同一 shared_ptr。
+    std::shared_ptr<ImageTexture> RegisterShared(uint32_t w, uint32_t h,
+                                                 std::shared_ptr<std::vector<uint8_t>> pixels);
 
     // 每帧同步：上传脏纹理 + 回收控件已释放的纹理
     void Sync(Device& dev);

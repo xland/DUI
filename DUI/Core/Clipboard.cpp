@@ -8,10 +8,102 @@
 
 #include <windows.h>
 #include <shellapi.h>   // DragQueryFileW / CF_HDROP
+#include <objidl.h>     // IStream（WIC PNG 编码）
+#include <wincodec.h>   // WIC：剪贴板 "PNG" 注册格式
+
+// WIC 是系统库（与 Graphics/ImageCodec.cpp 同一做法：随编译单元携带链接指令）。
+#pragma comment(lib, "windowscodecs.lib")
+
+#ifndef CF_DIBV5
+#define CF_DIBV5 17
+#endif
 
 namespace dui {
 
 namespace {
+
+// WIC 工厂（进程级；首次写剪贴板 PNG 时创建）。COM 初始化与 ImageCodec.cpp
+// 一致：已在别的模式初始化时 RPC_E_CHANGED_MODE 不影响后续工厂创建。
+IWICImagingFactory* WicFactory() {
+    static IWICImagingFactory* factory = []() -> IWICImagingFactory* {
+        static const HRESULT comInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        (void)comInit;
+        IWICImagingFactory* f = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                    CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) {
+            return nullptr;
+        }
+        return f;
+    }();
+    return factory;
+}
+
+// BGRA8（顶向下、straight alpha）→ PNG 字节流。剪贴板 "PNG" 注册格式供浏览器 /
+// Electron 应用（微信、飞书等新版客户端）读取。
+bool EncodePng(const Clipboard::Image& img, std::vector<uint8_t>& out) {
+    out.clear();
+    IWICImagingFactory* factory = WicFactory();
+    if (factory == nullptr) return false;
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || stream == nullptr) return false;
+    IWICBitmapEncoder* encoder = nullptr;
+    IWICBitmapFrameEncode* frame = nullptr;
+    IPropertyBag2* props = nullptr;
+    bool ok = false;
+    do {
+        if (FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) ||
+            encoder == nullptr)
+            break;
+        if (FAILED(encoder->Initialize(stream, WICBitmapEncoderNoCache))) break;
+        if (FAILED(encoder->CreateNewFrame(&frame, &props))) break;
+        if (FAILED(frame->Initialize(props))) break;
+        if (FAILED(frame->SetSize(img.width, img.height))) break;
+        WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+        if (FAILED(frame->SetPixelFormat(&fmt))) break;
+        if (!IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGRA)) break;
+        const UINT stride = img.width * 4;
+        if (FAILED(frame->WritePixels(img.height, stride, stride * img.height,
+                                      const_cast<uint8_t*>(img.pixels.data()))))
+            break;
+        if (FAILED(frame->Commit())) break;
+        if (FAILED(encoder->Commit())) break;
+
+        STATSTG stat{};
+        if (FAILED(stream->Stat(&stat, STATFLAG_NONAME))) break;
+        const SIZE_T size = static_cast<SIZE_T>(stat.cbSize.QuadPart);
+        if (size == 0) break;
+        HGLOBAL mem = nullptr;
+        if (FAILED(GetHGlobalFromStream(stream, &mem)) || mem == nullptr) break;
+        const void* p = GlobalLock(mem);
+        if (p == nullptr) break;
+        out.assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + size);
+        GlobalUnlock(mem);
+        ok = true;
+    } while (false);
+    if (frame != nullptr) frame->Release();
+    if (props != nullptr) props->Release();
+    if (encoder != nullptr) encoder->Release();
+    stream->Release();
+    return ok;
+}
+
+// 头 + 像素拷进一块 GMEM_MOVEABLE 全局内存（SetClipboardData 的载荷形式）。
+HGLOBAL AllocClipMem(const void* header, SIZE_T headerSize,
+                     const uint8_t* pixels, SIZE_T pixelBytes) {
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, headerSize + pixelBytes);
+    if (mem == nullptr) return nullptr;
+    void* p = GlobalLock(mem);
+    if (p == nullptr) {
+        GlobalFree(mem);
+        return nullptr;
+    }
+    std::memcpy(p, header, headerSize);
+    if (pixelBytes != 0) {
+        std::memcpy(static_cast<uint8_t*>(p) + headerSize, pixels, pixelBytes);
+    }
+    GlobalUnlock(mem);
+    return mem;
+}
 
 // mime → 剪贴板格式 ID。文本不走这里（ReadText/WriteText 用 CF_UNICODETEXT）。
 // "image/png" → 注册名 "PNG"（浏览器 / Office 写入剪贴板的既定注册名）；
@@ -115,6 +207,29 @@ bool Clipboard::WriteImage(const Image& img) {
     const SIZE_T pixelBytes = static_cast<SIZE_T>(img.width) * img.height * 4;
     if (img.pixels.size() < pixelBytes) return false;
 
+    // 同时提供三种格式（与旧版一致的多格式策略，兼容各类粘贴目标）：
+    //   1) CF_DIBV5：带 alpha 掩码与 sRGB 色彩空间头 —— Office / 微信 / WPS /
+    //      Illustrator 等原生应用优先读取；
+    //   2) CF_DIB：旧式 32bpp BI_RGB 顶向下 DIB —— 只认 CF_DIB 的传统程序兜底；
+    //   3) "PNG" 注册格式：浏览器 / Electron 应用读取。
+    // 像素均为 BGRA8（straight alpha、顶向下）。
+
+    BITMAPV5HEADER v5{};
+    v5.bV5Size = sizeof(BITMAPV5HEADER);
+    v5.bV5Width = static_cast<LONG>(img.width);
+    v5.bV5Height = -static_cast<LONG>(img.height);   // 负高 = 顶向下
+    v5.bV5Planes = 1;
+    v5.bV5BitCount = 32;
+    v5.bV5Compression = BI_BITFIELDS;                // 让接收端识别 alpha
+    v5.bV5SizeImage = static_cast<DWORD>(pixelBytes);
+    v5.bV5RedMask = 0x00FF0000u;
+    v5.bV5GreenMask = 0x0000FF00u;
+    v5.bV5BlueMask = 0x000000FFu;
+    v5.bV5AlphaMask = 0xFF000000u;
+    v5.bV5CSType = LCS_sRGB;
+    v5.bV5Intent = LCS_GM_GRAPHICS;
+    HGLOBAL memV5 = AllocClipMem(&v5, sizeof(v5), img.pixels.data(), pixelBytes);
+
     BITMAPINFOHEADER bi{};
     bi.biSize = sizeof(BITMAPINFOHEADER);
     bi.biWidth = static_cast<LONG>(img.width);
@@ -122,27 +237,45 @@ bool Clipboard::WriteImage(const Image& img) {
     bi.biPlanes = 1;
     bi.biBitCount = 32;
     bi.biCompression = BI_RGB;
+    bi.biSizeImage = static_cast<DWORD>(pixelBytes);
+    HGLOBAL memDib = AllocClipMem(&bi, sizeof(bi), img.pixels.data(), pixelBytes);
 
-    const SIZE_T total = sizeof(bi) + pixelBytes;
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, total);
-    if (mem == nullptr) return false;
-    if (void* p = GlobalLock(mem)) {
-        std::memcpy(p, &bi, sizeof(bi));
-        std::memcpy(static_cast<uint8_t*>(p) + sizeof(bi), img.pixels.data(), pixelBytes);
-        GlobalUnlock(mem);
-    } else {
-        GlobalFree(mem);
-        return false;
+    std::vector<uint8_t> png;
+    HGLOBAL memPng = nullptr;
+    if (EncodePng(img, png) && !png.empty()) {
+        memPng = AllocClipMem(nullptr, 0, png.data(), png.size());
     }
-    if (!OpenClipboard(nullptr)) {
-        GlobalFree(mem);
+    if (memV5 == nullptr && memDib == nullptr && memPng == nullptr) return false;
+
+    // OpenClipboard 可能被其他程序瞬时占用（剪贴板历史 / 粘贴监控等）：短时重试。
+    bool opened = false;
+    for (int i = 0; i < 8 && !opened; ++i) {
+        opened = OpenClipboard(nullptr) != FALSE;
+        if (!opened) Sleep(10);
+    }
+    if (!opened) {
+        if (memV5 != nullptr) GlobalFree(memV5);
+        if (memDib != nullptr) GlobalFree(memDib);
+        if (memPng != nullptr) GlobalFree(memPng);
         return false;
     }
     EmptyClipboard();
-    // SetClipboardData 成功后系统接管 mem；失败需自行释放
-    const bool ok = SetClipboardData(CF_DIB, mem) != nullptr;
-    if (!ok) GlobalFree(mem);
+    // SetClipboardData 成功后系统接管 mem（置空避免误释放）；失败需自行释放
+    bool ok = false;
+    if (memV5 != nullptr) {
+        if (SetClipboardData(CF_DIBV5, memV5) != nullptr) { memV5 = nullptr; ok = true; }
+    }
+    if (memDib != nullptr) {
+        if (SetClipboardData(CF_DIB, memDib) != nullptr) { memDib = nullptr; ok = true; }
+    }
+    if (memPng != nullptr) {
+        const UINT cfPng = RegisterClipboardFormatW(L"PNG");
+        if (cfPng != 0 && SetClipboardData(cfPng, memPng) != nullptr) memPng = nullptr;
+    }
     CloseClipboard();
+    if (memV5 != nullptr) GlobalFree(memV5);
+    if (memDib != nullptr) GlobalFree(memDib);
+    if (memPng != nullptr) GlobalFree(memPng);
     return ok;
 }
 

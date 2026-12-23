@@ -54,6 +54,15 @@ void ClampRadii(float r[4], float w, float h) {
     if (f < 1.f) for (int i = 0; i < 4; ++i) r[i] *= f;
 }
 
+// DIP → 整物理像素：在 double 下求和、缩放后再四舍五入。
+// float32 在 ×scale 后会把 939.49994 舍成 939.5（半像素平局），std::round 进位到 940，
+// 与相邻元素（边框内缘 / 子项底边）的 939 差 1 物理像素：半像素对齐时边框带与子项
+// 背景互相重叠 1 行，子项后画会盖掉边框。统一用 double 可保证同一 DIP 边界在边框带、
+// 背景填充、图像等所有图元里落到同一个物理像素。
+inline float SnapPx(double dip, float scale) {
+    return static_cast<float>(std::round(dip * static_cast<double>(scale)));
+}
+
 // per-unit 圆角裁剪：scissor 只能矩形，这里在像素着色器按父级 padding box
 // 的 SDF 再乘一次覆盖率。b1 由 Device::Render 逐单元更新；enabled=0 时零成本。
 // MSVC 不接受"宏展开的 raw string literal + raw string literal"相邻拼接，
@@ -791,10 +800,10 @@ void EmitImageQuad(const EmitContext& e) {
     const PaintCommand& c = e.cmd;
     const PaintState& st = e.state;
     const float s = e.scale;
-    const float x0 = std::round((c.p[0] + st.originDipX) * s);
-    const float y0 = std::round((c.p[1] + st.originDipY) * s);
-    const float x1 = std::round((c.p[0] + st.originDipX + c.p[2]) * s);
-    const float y1 = std::round((c.p[1] + st.originDipY + c.p[3]) * s);
+    const float x0 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX, s);
+    const float y0 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY, s);
+    const float x1 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX + c.p[2], s);
+    const float y1 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY + c.p[3], s);
     const float w = x1 - x0, h = y1 - y0;
     if (w <= 0.f || h <= 0.f) {
         std::memset(e.out, 0, static_cast<size_t>(e.stride) * 4);
@@ -1215,10 +1224,10 @@ void Painter::StrokeRoundRect(const Rect& dipRect, const CornerRadii& radii, flo
     // 盒边界对齐到整数物理像素：SDF 描边的 d=0 等值线若落在小数相位，1px 描边
     // 一侧会分散到两个像素各覆盖约 0.5（显得宽而淡），另一侧集中到单个像素近乎
     // 满覆盖（显得细而实）→ 左右/上下粗细不一。与 ShadowRoundRect 同一处理。
-    const float x0 = std::round((dipRect.x + originDipX_) * scale);
-    const float y0 = std::round((dipRect.y + originDipY_) * scale);
-    const float x1 = std::round((dipRect.x + originDipX_ + dipRect.w) * scale);
-    const float y1 = std::round((dipRect.y + originDipY_ + dipRect.h) * scale);
+    const float x0 = SnapPx(static_cast<double>(dipRect.x) + originDipX_, scale);
+    const float y0 = SnapPx(static_cast<double>(dipRect.y) + originDipY_, scale);
+    const float x1 = SnapPx(static_cast<double>(dipRect.x) + originDipX_ + dipRect.w, scale);
+    const float y1 = SnapPx(static_cast<double>(dipRect.y) + originDipY_ + dipRect.h, scale);
     const float w = x1 - x0;
     const float h = y1 - y0;
     if (w <= 0.f || h <= 0.f) return;
@@ -1341,16 +1350,16 @@ void Painter::StrokePolygon(const Vec2* pts, int count, Color color, float width
 // 描边中心线落在像素中心 → 该像素覆盖率 1，相邻像素 0，整条边框实心。
 void Painter::StrokeBorderBand(const Rect& dipRect, const CornerRadii& radii, float widthDip,
                                 Color color, float scale) {
-    const float ox0 = std::round((dipRect.x + originDipX_) * scale);
-    const float oy0 = std::round((dipRect.y + originDipY_) * scale);
-    const float ox1 = std::round((dipRect.x + originDipX_ + dipRect.w) * scale);
-    const float oy1 = std::round((dipRect.y + originDipY_ + dipRect.h) * scale);
+    const float ox0 = SnapPx(static_cast<double>(dipRect.x) + originDipX_, scale);
+    const float oy0 = SnapPx(static_cast<double>(dipRect.y) + originDipY_, scale);
+    const float ox1 = SnapPx(static_cast<double>(dipRect.x) + originDipX_ + dipRect.w, scale);
+    const float oy1 = SnapPx(static_cast<double>(dipRect.y) + originDipY_ + dipRect.h, scale);
     const float w = ox1 - ox0, h = oy1 - oy0;
     if (w <= 0.f || h <= 0.f) return;
-    const float ix0 = std::round((dipRect.x + originDipX_ + widthDip) * scale);
-    const float iy0 = std::round((dipRect.y + originDipY_ + widthDip) * scale);
-    const float ix1 = std::round((dipRect.x + originDipX_ + dipRect.w - widthDip) * scale);
-    const float iy1 = std::round((dipRect.y + originDipY_ + dipRect.h - widthDip) * scale);
+    const float ix0 = SnapPx(static_cast<double>(dipRect.x) + originDipX_ + widthDip, scale);
+    const float iy0 = SnapPx(static_cast<double>(dipRect.y) + originDipY_ + widthDip, scale);
+    const float ix1 = SnapPx(static_cast<double>(dipRect.x) + originDipX_ + dipRect.w - widthDip, scale);
+    const float iy1 = SnapPx(static_cast<double>(dipRect.y) + originDipY_ + dipRect.h - widthDip, scale);
     float npx = std::min(std::min(ix0 - ox0, ox1 - ix1), std::min(iy0 - oy0, oy1 - iy1));
     npx = std::max(1.f, npx);
     if (w <= npx || h <= npx) return;          // 边框比盒子还宽：退化，不画
@@ -1373,10 +1382,10 @@ void Painter::ShadowRoundRect(const Rect& dipRect, const CornerRadii& radii, flo
     if (blurDip <= 0.f) return;
     // 盒边界对齐到整数物理像素：DPI 缩放会让 d=0 边界落在任意小数相位，
     // 上下（左右）像素中心到边界的距离相差 2×小数部分 → 四边投影浓度不等。
-    const float x0 = std::round((dipRect.x + originDipX_) * scale);
-    const float y0 = std::round((dipRect.y + originDipY_) * scale);
-    const float x1 = std::round((dipRect.x + originDipX_ + dipRect.w) * scale);
-    const float y1 = std::round((dipRect.y + originDipY_ + dipRect.h) * scale);
+    const float x0 = SnapPx(static_cast<double>(dipRect.x) + originDipX_, scale);
+    const float y0 = SnapPx(static_cast<double>(dipRect.y) + originDipY_, scale);
+    const float x1 = SnapPx(static_cast<double>(dipRect.x) + originDipX_ + dipRect.w, scale);
+    const float y1 = SnapPx(static_cast<double>(dipRect.y) + originDipY_ + dipRect.h, scale);
     const float w = x1 - x0;
     const float h = y1 - y0;
     if (w <= 0.f || h <= 0.f) return;
@@ -2011,10 +2020,10 @@ bool Device::RenderToTarget(const DrawUnit* units, uint32_t unitCount, float sca
             } else if (c.op == static_cast<uint32_t>(PaintOp::Rect)) {
                 // 与 ShadowRoundRect 同规则：边界取整到整数物理像素，背景与投影
                 // 共用同一条 d=0 边界，四边采样相位一致。
-                const float x0 = std::round((c.p[0] + st.originDipX) * scale);
-                const float y0 = std::round((c.p[1] + st.originDipY) * scale);
-                const float x1 = std::round((c.p[0] + st.originDipX + c.p[2]) * scale);
-                const float y1 = std::round((c.p[1] + st.originDipY + c.p[3]) * scale);
+                const float x0 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX, scale);
+                const float y0 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY, scale);
+                const float x1 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX + c.p[2], scale);
+                const float y1 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY + c.p[3], scale);
                 const float w = x1 - x0, h = y1 - y0;
                 float rr[4] = {c.p[4] * scale, c.p[5] * scale, c.p[6] * scale, c.p[7] * scale};
                 for (int i = 0; i < 4; ++i) if (rr[i] < 1.f) rr[i] = 0.f;
@@ -2053,10 +2062,10 @@ bool Device::RenderToTarget(const DrawUnit* units, uint32_t unitCount, float sca
                 // 图像落点若是小数像素（如 2 DIP 边框在 125% 下 = 2.5px），整幅图
                 // 会被线性采样重采而发糊，且边缘向一侧多溢 1 像素，把相邻的边框
                 // 挤窄（表现为左右 / 上下边框粗细不一）。
-                const float x0 = std::round((c.p[0] + st.originDipX) * scale);
-                const float y0 = std::round((c.p[1] + st.originDipY) * scale);
-                const float x1 = std::round((c.p[0] + st.originDipX + c.p[2]) * scale);
-                const float y1 = std::round((c.p[1] + st.originDipY + c.p[3]) * scale);
+                const float x0 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX, scale);
+                const float y0 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY, scale);
+                const float x1 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX + c.p[2], scale);
+                const float y1 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY + c.p[3], scale);
                 const float w = x1 - x0, h = y1 - y0;
                 if (w <= 0.f || h <= 0.f) continue;
                 const float hw = w * 0.5f, hh = h * 0.5f;
@@ -2101,10 +2110,10 @@ bool Device::RenderToTarget(const DrawUnit* units, uint32_t unitCount, float sca
                                         cax, cay, cbx, cby, mr, c.color};
                 }
             } else if (c.op == static_cast<uint32_t>(PaintOp::Gradient)) {
-                const float x0 = std::round((c.p[0] + st.originDipX) * scale);
-                const float y0 = std::round((c.p[1] + st.originDipY) * scale);
-                const float x1 = std::round((c.p[0] + st.originDipX + c.p[2]) * scale);
-                const float y1 = std::round((c.p[1] + st.originDipY + c.p[3]) * scale);
+                const float x0 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX, scale);
+                const float y0 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY, scale);
+                const float x1 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX + c.p[2], scale);
+                const float y1 = SnapPx(static_cast<double>(c.p[1]) + st.originDipY + c.p[3], scale);
                 const float w = x1 - x0, h = y1 - y0;
                 float rr[4] = {c.p[4] * scale, c.p[5] * scale, c.p[6] * scale, c.p[7] * scale};
                 for (int i = 0; i < 4; ++i) if (rr[i] < 1.f) rr[i] = 0.f;
@@ -2579,6 +2588,12 @@ bool TextureStore::Has(uint32_t id) const noexcept {
 
 std::shared_ptr<ImageTexture> TextureStore::Register(uint32_t w, uint32_t h,
                                                      std::vector<uint8_t>&& pixels) {
+    return RegisterShared(w, h, std::make_shared<std::vector<uint8_t>>(std::move(pixels)));
+}
+
+std::shared_ptr<ImageTexture> TextureStore::RegisterShared(
+    uint32_t w, uint32_t h, std::shared_ptr<std::vector<uint8_t>> pixels) {
+    if (pixels == nullptr) pixels = std::make_shared<std::vector<uint8_t>>();
     auto tex = std::make_shared<ImageTexture>();
     tex->id = nextId_++;
     tex->width = w;
@@ -2601,8 +2616,9 @@ void TextureStore::Sync(Device& dev) {
         }
         // 与字形页同理：dirty 是进程级共享标志，新 Device（新窗口）首次渲染时
         // 纹理已非 dirty，但本设备尚无这份纹理 → 必须补传。
-        if ((*it)->dirty || !dev.HasImage((*it)->id)) {
-            dev.UploadImage((*it)->id, (*it)->width, (*it)->height, (*it)->pixels.data());
+        if ((*it)->pixels != nullptr &&
+            ((*it)->dirty || !dev.HasImage((*it)->id))) {
+            dev.UploadImage((*it)->id, (*it)->width, (*it)->height, (*it)->pixels->data());
             (*it)->dirty = false;
         }
         ++it;

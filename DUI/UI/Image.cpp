@@ -174,19 +174,25 @@ void Image::DisposeAnimation() {
 void Image::ApplyFrame(size_t index) {
     if (anim_ == nullptr || tex_ == nullptr) return;
     auto* t = static_cast<graphics::ImageTexture*>(tex_.get());
-    t->pixels = anim_->frames[index].pixels;   // 全画布 BGRA8，尺寸恒定
+    t->pixels->assign(anim_->frames[index].pixels.begin(),
+                      anim_->frames[index].pixels.end());   // 全画布 BGRA8，尺寸恒定
     t->dirty = true;
     MarkDirty(kFlagPaint);
 }
 
 void Image::SetPixels(uint32_t w, uint32_t h, std::vector<uint8_t>&& pixels) {
+    SetPixelsShared(w, h, std::make_shared<std::vector<uint8_t>>(std::move(pixels)));
+}
+
+void Image::SetPixelsShared(uint32_t w, uint32_t h,
+                            std::shared_ptr<std::vector<uint8_t>> pixels) {
     auto* t = static_cast<graphics::ImageTexture*>(tex_.get());
     if (t != nullptr && t->width == w && t->height == h) {
         t->pixels = std::move(pixels);
         t->dirty = true;
         return;
     }
-    tex_ = graphics::TextureStore::Instance().Register(w, h, std::move(pixels));
+    tex_ = graphics::TextureStore::Instance().RegisterShared(w, h, std::move(pixels));
 }
 
 // ---------------------------------------------------------------------------

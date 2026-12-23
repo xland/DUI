@@ -75,6 +75,9 @@ const wchar_t* GlyphOf(IconName name) {
     case IconName::HeartFill:        return L"\uEB52";  // HeartFill
     case IconName::Folder:           return L"\uF12B";  // Folder
     case IconName::FolderOpen:       return L"\uE838";  // FolderOpen
+    case IconName::Accept:           return L"\uE8FB";  // Accept
+    case IconName::CheckboxFill:     return L"\uE73B";  // CheckboxFill
+    case IconName::CheckboxFillChecked: return L"\uE73D";  // CheckboxFillChecked
     default:                     return nullptr;
     }
 }

@@ -35,8 +35,9 @@ public:
     // 读：取 CF_DIB（系统会从 CF_DIBV5 自动合成 CF_DIB，主流写源均携带）。
     // 仅支持 32bpp / 24bpp 标准 BGRA 布局（BI_RGB / BI_BITFIELDS 标准掩码）；
     // BI_RGB DIB 的 alpha 全 0 视为不透明（大量写源不填 alpha 通道）。
-    // 写：32bpp 顶向下 BI_RGB DIB；EmptyClipboard 语义（覆盖全部内容，与
-    // WriteText 一致），alpha 按 straight 写入
+    // 写：同时写 CF_DIBV5（带 alpha + sRGB 头）、CF_DIB（32bpp 顶向下 BI_RGB）
+    // 与 "PNG" 注册格式，EmptyClipboard 语义（覆盖全部内容，与 WriteText 一致），
+    // alpha 按 straight 写入；OpenClipboard 被占时短时重试。
     static bool ReadImage(Image& out);
     static bool WriteImage(const Image& img);
 

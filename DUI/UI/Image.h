@@ -55,6 +55,8 @@ public:
 protected:
     // 派生类（Svg）替换解码结果：尺寸不变时复用同一张纹理，变化时重新登记
     void SetPixels(uint32_t w, uint32_t h, std::vector<uint8_t>&& pixels);
+    // 同上，但像素缓冲与外部共享（不复制整块像素，调用方保留同一 shared_ptr）
+    void SetPixelsShared(uint32_t w, uint32_t h, std::shared_ptr<std::vector<uint8_t>> pixels);
     void SetLastError(const String& msg) { lastError_ = msg; }
 
     // 自然尺寸 = 像素尺寸 ÷ DPI 缩放（DIP）

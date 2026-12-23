@@ -1,7 +1,7 @@
 // ============================================================================
 //  Icon/main.cpp — 内置图标示例
 //
-//  演示：全部 58 个 dui::IconName 图样（9 个状态/窗口 + 49 个 MDL2 系统图标）、
+//  演示：全部 61 个 dui::IconName 图样（9 个状态/窗口 + 52 个 MDL2 系统图标）、
 //        SetFontSize 控制尺寸、Color 继承 + When(State::Hover) 换色、
 //        SetIcon 运行时换图样、SetGlyph 直接用码位。
 //  图标优先用系统 Segoe MDL2 Assets 字体字形渲染，字体缺失时回退框架自绘矢量。
@@ -42,7 +42,8 @@ static const dui::IconName kNames[] = {
     dui::IconName::FavoriteStar, dui::IconName::FavoriteStarFill, dui::IconName::HalfStar,
     dui::IconName::Article,      dui::IconName::QRCode,       dui::IconName::CompletedSolid,
     dui::IconName::Heart,        dui::IconName::HeartFill,
-    dui::IconName::Folder,       dui::IconName::FolderOpen,
+    dui::IconName::Folder,       dui::IconName::FolderOpen,   dui::IconName::Accept,
+    dui::IconName::CheckboxFill, dui::IconName::CheckboxFillChecked,
 };
 static const wchar_t* kLabels[] = {
     L"Check", L"CheckChecked", L"Radio", L"RadioChecked", L"Minimize",
@@ -55,7 +56,8 @@ static const wchar_t* kLabels[] = {
     L"Globe", L"Error", L"Unlock", L"CircleBlock", L"Add2",
     L"Remove2", L"Progress", L"FavoriteStar", L"FavoriteStarFill", L"HalfStar",
     L"Article", L"QRCode", L"CompletedSolid", L"Heart", L"HeartFill",
-    L"Folder", L"FolderOpen",
+    L"Folder", L"FolderOpen", L"Accept",
+    L"CheckboxFill", L"CheckboxFillChecked",
 };
 
 void NewCaption(dui::Panel* parent, const wchar_t* text) {
@@ -86,7 +88,7 @@ protected:
             .FontSize(18.f).FontWeight(dui::FontWeight::SemiBold));
 
         // ---- 全部图样一览（一个网格）-----------------------------------------
-        NewCaption(root, L"58 个内置图样（字号 22）；名称用强类型 dui::IconName，前 9 个有矢量回退");
+        NewCaption(root, L"61 个内置图样（字号 22）；名称用强类型 dui::IconName，前 9 个有矢量回退");
         constexpr int kCols = 5;
         for (int start = 0; start < static_cast<int>(std::size(kNames)); start += kCols) {
             dui::Panel* line = root->AddChild<dui::Panel>(dui::Style()

@@ -44,7 +44,8 @@ DUI 有两条图标路线：
 | `FavoriteStar` | `E734` | `FavoriteStarFill` | `E735` | `HalfStar` | `F0E7` |
 | `Article`   | `F000` | `QRCode`    | `ED14` | `CompletedSolid` | `EC61` |
 | `Heart`     | `EB51` | `HeartFill` | `EB52` | `Folder`    | `F12B` |
-| `FolderOpen`| `E838` |             |        |             |        |
+| `FolderOpen`| `E838` | `Accept`    | `E8FB` | `CheckboxFill` | `E73B` |
+| `CheckboxFillChecked` | `E73D` | | | | |
 
 ### 1.2 用法
 
@@ -83,7 +84,7 @@ icon->SetGlyph(0xE721, L"Segoe Fluent Icons"); // Win11 的 Fluent 字体（码�
 
 |          | 内置 `dui::Icon`                                 | 字体图标（iconfont）           |
 | -------- | ------------------------------------------------ | ------------------------------ |
-| 图样数量 | 9 个状态/窗口名 + 49 个 MDL2 图标名 + 任意码位   | 几十上百个（一个字体文件打包） |
+| 图样数量 | 9 个状态/窗口名 + 52 个 MDL2 图标名 + 任意码位   | 几十上百个（一个字体文件打包） |
 | 资源     | 零依赖（系统字体 + 矢量回退）                    | 需要字体文件                   |
 | 任意尺寸 | ✅ 字号 / 矢量回退缩放                           | ✅ 字号缩放（但小尺寸会糊）    |
 | 颜色     | `Color`（继承 / 悬停变体）                       | `Color`                        |

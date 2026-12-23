@@ -31,34 +31,13 @@ bool DecodeImageFile(const wchar_t* path, DecodedImage& out, String* err = nullp
 // 从内存解码（格式由内容嗅探）；失败返回 false
 bool DecodeImageMemory(const void* data, uint32_t size, DecodedImage& out, String* err = nullptr);
 
-// WIC 可用编码格式；具体实现取决于系统安装的 WIC 编码器。
-enum class ImageEncodeFormat { Png, Jpeg, Bmp, Tiff };
-
-struct ImageEncodeOptions {
-    float jpegQuality = 0.9f;   // 仅 JPEG：0..1，越大质量越高
-};
-
-// 通用编码：BGRA8 → 指定容器字节；失败返回 false。
-// JPEG 无 alpha，内部转 24bpp BGR。
-bool EncodeImage(const DecodedImage& img, ImageEncodeFormat format,
-                 std::vector<uint8_t>& out,
-                 const ImageEncodeOptions& options = {}, String* err = nullptr);
-
-// 通用编码并写文件（已存在文件覆盖；父目录需已存在）。
-bool SaveImageFile(const wchar_t* path, const DecodedImage& img,
-                   ImageEncodeFormat format,
-                   const ImageEncodeOptions& options = {}, String* err = nullptr);
-
-// 格式快捷入口；EncodePng 保持原有签名不变。写文件请用 SaveImageFile(...Png...)。
+// 编码为 PNG 字节（BGRA8 → PNG 容器，便于后续 base64 转 data URI）；失败返回 false。
+// 注意 stride 按 width*4 传入（WIC 要求 4 字节对齐，BGRA8 天然满足）。
 bool EncodePng(const DecodedImage& img, std::vector<uint8_t>& out, String* err = nullptr);
-bool EncodeJpeg(const DecodedImage& img, std::vector<uint8_t>& out,
-                float quality = 0.9f, String* err = nullptr);
-bool SaveJpegFile(const wchar_t* path, const DecodedImage& img,
-                  float quality = 0.9f, String* err = nullptr);
-bool EncodeBmp(const DecodedImage& img, std::vector<uint8_t>& out, String* err = nullptr);
-bool SaveBmpFile(const wchar_t* path, const DecodedImage& img, String* err = nullptr);
-bool EncodeTiff(const DecodedImage& img, std::vector<uint8_t>& out, String* err = nullptr);
-bool SaveTiffFile(const wchar_t* path, const DecodedImage& img, String* err = nullptr);
+
+// 编码为 PNG 并直接写入文件（已存在文件覆盖；父目录需已存在）。
+// 复用 EncodePng 的编码路径，只是落盘由本函数负责；失败返回 false。
+bool SavePngFile(const wchar_t* path, const DecodedImage& img, String* err = nullptr);
 
 // ---- SVG（Direct2D 内置解析，Win10 1703+；实现在 Graphics/SvgRaster.cpp）----
 // 读文件字节（Win32 文件读取放 Graphics 层，UI 层不直接依赖 Windows API）

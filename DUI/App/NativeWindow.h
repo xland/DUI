@@ -100,6 +100,7 @@ private:
     HWND  hwnd_ = nullptr;
     float scale_ = 1.f;
     bool   borderless_ = false;   // 无边框（业务自绘标题栏与边框）
+    int    maxTrackSize_ = 0;     // > 0：放宽无边框窗口的最大跟踪尺寸（物理像素）
     bool   dblClickMaximize_ = true;   // 无边框窗口双击拖动区是否最大化（原生行为）
     NativeWindowHost* host_ = nullptr;
     DropTarget* dropTarget_ = nullptr;   // 独立 COM 对象（M5.85；另持一引用）

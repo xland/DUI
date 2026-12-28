@@ -111,6 +111,10 @@ struct WindowOptions {
     // Win11 窗口圆角（12-Windowing §6.1）：默认 Round 保持既有外观；设 NoRound 去掉圆角。
     // 仅创建期有效（DWM 属性）；Win10 上系统无此属性，静默忽略。
     WindowCorner corner = WindowCorner::Round;
+    // 窗口允许的最大跟踪尺寸（物理像素）：0 = 系统默认（SM_CXMAXTRACK / SM_CYMAXTRACK，
+    // 约屏幕尺寸，超出会被系统静默截断）；> 0 = 放宽到该尺寸（每轴，最大 16384，
+    // 受 D3D11 纹理上限约束）。仅无边框窗口生效（有边框窗口走系统默认）。
+    int maxTrackSize = 0;
 };
 
 // 离屏渲染的产物：BGRA8 **straight alpha**、**顶向下**行序、stride = width*4。

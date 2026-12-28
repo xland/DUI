@@ -54,8 +54,8 @@ WIC 的 import lib 在 SDK 里叫 **`windowscodecs.lib`**（没有 `wincodec.lib
 - 顶点格式**独立于字形批**（`ImageVertex`：pos + uv + 局部坐标 + 胶囊遮罩 + color，48 B/顶点）→ 自有 `vsI_` / `layoutI_` / `psI_`（`kPSI`：采样彩色纹理 × 颜色 → 预乘输出，ADR-013）。
 - 采样器：字形用 POINT（1:1 像素对齐），图像用 **LINEAR**（图像常被缩放绘制）。
 - 发射期段合并键含 `resource`（纹理 id），跨纹理自然断段并切换 SRV —— 与字形按图集页分组同构（不再需要 `ImageGroup`）。
-- 图像是七类 `PaintOp` 之一（Rect / Glyph / Shape / Image / Gradient / Mosaic / Poly），按收集顺序发射与提交，不再固定排在形状批之后。
-- **遮罩**：图像批支持**胶囊遮罩**（线段 + 半径 → 圆头粗线），用于橡皮擦 / 马赛克的自由涂抹笔画；原先的椭圆遮罩已被胶囊遮罩取代。
+- 图像是六类 `PaintOp` 之一（Rect / Glyph / Shape / Image / Gradient / Poly），按收集顺序发射与提交，不再固定排在形状批之后。
+- **遮罩**：图像批支持**胶囊遮罩**（线段 + 半径 → 圆头粗线），用于橡皮擦的自由涂抹笔画；原先的椭圆遮罩已被胶囊遮罩取代。
 
 ### 3.1 z 序
 

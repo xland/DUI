@@ -133,7 +133,7 @@
 - **发射期**（`Device::Render`）：一遍流式遍历指令，按 `op` 展开成 4 顶点写入动态 VB。顶点按**段顺序线性排布**；段 = 连续同 `op`（着色器 / 顶点格式）+ 同 `resource`（图集页 / 纹理）的指令，且**不得跨绘制单元**（scissor 是单元级），单段 quad 数受静态 IB 容量 `kMaxQuads` 限制。
 - **提交**：静态 IB 是 0-based 局部 quad 索引（`q*4` 起 6 个索引）。每段把 VB 绑到自身字节起点 → `StartIndexLocation = 0`、`BaseVertexLocation = 0`，`DrawIndexed(quadCount*6, 0, 0)`；跨段只切 layout / stride / shader / SRV（相同则缓存跳过）。**不再有负 `BaseVertexLocation` 与跨单元 `quadBase`**。
 - **严格 z 序**：段顺序 = 指令顺序 = 绘制顺序，故单元内严格 painter's algorithm —— 后画的图元无论属于哪一类，都完整遮盖先画者的全部内容（含文字）。半透明按序混合，不引入 depth buffer。跨单元顺序仍由单元顺序决定（scissor / 滚动原点 / 窗口级 Fixed 层仍是单元边界）。
-- 顶点格式（每批一套独立格式）：`Vertex` 44 B（四角圆角半径各占一个 float）、`GlyphVertex` 20 B（字形专用，图集采样）、`ShapeVertex` 64 B（SDF 图元）、`ImageVertex` 48 B（彩色纹理 + 胶囊遮罩）、`GradientVertex` 48 B（LUT 采样 + 圆角裁形）、`MosaicVertex` 72 B（块平均色 + 胶囊遮罩）、`PolyVertex` 92 B（通用多边形，最多 8 顶点）；共用一块动态 VB，容量按最大 92 B/顶点预留，上传量与段划分无关。
+- 顶点格式（每批一套独立格式）：`Vertex` 44 B（四角圆角半径各占一个 float）、`GlyphVertex` 20 B（字形专用，图集采样）、`ShapeVertex` 64 B（SDF 图元）、`ImageVertex` 48 B（彩色纹理 + 胶囊遮罩）、`GradientVertex` 48 B（LUT 采样 + 圆角裁形）、`PolyVertex` 92 B（通用多边形，最多 8 顶点）；共用一块动态 VB，容量按最大 92 B/顶点预留，上传量与段划分无关。
 - **代价**：Draw Call = O(段数)，段数 ≈ 绘制序列的批切换次数（典型 UI 每个元素「背景 → 文字」交替 → ≈ 2×元素数），与 R3「Draw Call 与元素数解耦」存在张力。P1 已落地的指令级视口剔除在发射期丢掉屏外 / 被裁剪的指令（不生成顶点、不建段），段数只按可见指令计算；不变子树指令缓存与 P2 tile 脏区光栅 / 合成层继续摊薄（§8）。
 - 指标：Draw Call 数、段数、顶点数纳入观测（ADR-015：以指标跟踪回归，不设硬门槛）。
 
@@ -147,8 +147,7 @@
 | SDF 图元 | `Shape`（胶囊线段 / 椭圆 / 圆角矩形，填充与描边；kind 分支求局部空间有符号距离） |
 | 图集采样 | 字形（灰度 AA，DWrite 直出整像素覆盖率）、图标、图片 |
 | 阴影（已落地） | `Shape` kind=3：圆角矩形 SDF + 以元素边界为中心的宽衰减带（box-shadow 子集，无纹理/离屏） |
-| 彩色纹理 + 遮罩 | `Image`：BGRA8 纹理采样（源 uv 可只贴一块）+ 可选**胶囊遮罩**（线段 + 半径 → 圆头粗线，用于橡皮擦 / 马赛克的涂抹笔画）；椭圆遮罩已由胶囊遮罩取代 |
-| 马赛克 | `Mosaic`：源区域按**全局对齐**的块网格分块（块尺寸以 uv 传入），每块取块内 4×4 采样平均色；同样支持胶囊遮罩 |
+| 彩色纹理 + 遮罩 | `Image`：BGRA8 纹理采样（源 uv 可只贴一块）+ 可选**胶囊遮罩**（线段 + 半径 → 圆头粗线，用于橡皮擦的自由涂抹笔画）；椭圆遮罩已由胶囊遮罩取代 |
 | 渐变 | `Gradient`：LUT（1D 色带）采样 + 圆角矩形 SDF 裁形；三种 spread（Pad / Repeat / Reflect）对应三套 sampler 地址模式 |
 | 通用多边形 | `Poly`：最多 8 顶点的填充 / 描边。SDF = 各边线段距离取最小 + 奇偶规则定内外 → **支持非凸多边形**（如截图工具的箭头六边形）；描边沿边界向两侧各偏移半宽 |
 | 后续：模糊 / 任意形状投影 | P1+，drop-shadow 需把内容离屏光栅后按 alpha 模糊 |

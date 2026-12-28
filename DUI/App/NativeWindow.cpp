@@ -129,6 +129,7 @@ bool NativeWindow::Create(const WindowOptions& o,
 
     host_ = &host;
     borderless_ = o.frameless;
+    maxTrackSize_ = o.maxTrackSize > 0 ? o.maxTrackSize : 0;
     dblClickMaximize_ = o.doubleClickMaximize;
 
     const DWORD style = borderless_ ? kStyleBorderless : kStyleSystem;
@@ -512,6 +513,12 @@ LRESULT CALLBACK NativeWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
                     mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
                     mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                    // 业务放宽了最大跟踪尺寸：允许 SetWindowPos 把窗口设得比屏幕大
+                    // （例如需要整体超出工作区的可缩放浮窗），否则系统会静默截断。
+                    if (self->maxTrackSize_ > 0) {
+                        mmi->ptMaxTrackSize.x = self->maxTrackSize_;
+                        mmi->ptMaxTrackSize.y = self->maxTrackSize_;
+                    }
                 }
                 return 0;
             }

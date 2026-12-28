@@ -45,7 +45,7 @@ struct GlyphVertex {
 // ---- 有序绘制指令（10-Rendering §6.1）--------------------------------------
 // 收集期只记录指令 + 状态槽，顶点在 Device::Render 里按指令顺序流式发射。
 // 相邻同批/同资源的指令合并成段提交 → 单元内严格 painter's algorithm。
-enum class PaintOp : uint8_t { Rect = 0, Glyph = 1, Shape = 2, Image = 3, Gradient = 4, Mosaic = 5, Poly = 6 };
+enum class PaintOp : uint8_t { Rect = 0, Glyph = 1, Shape = 2, Image = 3, Gradient = 4, Poly = 5 };
 
 struct PaintState {
     Transform2D xform{};                 // DIP 空间组合变换（发射期 .Scaled(scale)）
@@ -58,8 +58,6 @@ struct PaintState {
 //   Shape : cx/cy/hw/hh, p0x/p0y, p1x/p1y, extra, halfStroke, kind,
 //           r0/r1/r2/r3（四角圆角半径，物理像素）
 //   Image : dipRect.x/y/w/h, srcUv u0/v0/du/dv, 胶囊遮罩 ax/ay/bx/by/r
-//   Mosaic: dipRect.x/y/w/h, srcUv u0/v0/du/dv, 块尺寸 ku/kv,
-//           胶囊遮罩 ax/ay/bx/by/r
 //   Poly  : count(顶点数), halfStroke(描边半宽，物理像素),
 //           bbox x0/y0/x1/y1（物理像素，含描边外扩）, cx/cy（中心，物理像素）。
 //           resource = 多边形顶点池里的起始下标。
@@ -119,7 +117,7 @@ struct EmitContext {
 using EmitQuadFn = void (*)(const EmitContext&);
 
 struct PaintProgramDesc {
-    const char* name = "";             // 诊断用，如 "sc.mosaic"
+    const char* name = "";             // 诊断用，如 "sc.stroke"
     std::vector<VertexAttrib> attribs;
     uint32_t stride = 0;               // 必须与 attribs 对齐，且为 4 的倍数
     const char* vs = nullptr;          // HLSL 源码（VS），入口 VSMain
@@ -132,7 +130,7 @@ struct PaintProgramDesc {
 };
 
 using ProgramId = uint32_t;
-constexpr ProgramId kFirstPaintProgram = 8;   // 0..6 内建，7 保留
+constexpr ProgramId kFirstPaintProgram = 6;   // 0..5 内建（Rect/Glyph/Shape/Image/Gradient/Poly）
 constexpr ProgramId kMaxPaintPrograms  = 64;
 constexpr ProgramId kInvalidProgram    = 0xFFFFFFFFu;
 
@@ -140,7 +138,7 @@ constexpr ProgramId kInvalidProgram    = 0xFFFFFFFFu;
 ProgramId RegisterPaintProgram(const PaintProgramDesc& desc, String& error);
 const PaintProgramDesc* GetPaintProgram(ProgramId id) noexcept;
 
-// 把内建 op（当前仅 Image/Mosaic/Poly）交给已注册的程序绘制：UI 层内的
+// 把内建 op（当前仅 Image/Poly）交给已注册的程序绘制：UI 层内的
 // dui::Image 等元素仍在发内建指令，这样无需改 UI 层就能用业务 shader。
 bool MapPaintOpToProgram(PaintOp op, ProgramId id, String& error);
 
@@ -181,24 +179,8 @@ struct ImageVertex {
     uint32_t color;       // R8G8B8A8 内存序（straight alpha）
 };  // 48B
 
-// 马赛克顶点（马赛克批）：位置 + 目标矩形内归一化位置 + 局部坐标 + 源 uv 矩形
-//   + 块尺寸（uv 单位）+ 胶囊遮罩 + 颜色。
-// 块网格**全局对齐**：块的边界落在源纹理的固定网格上（块尺寸 = ku/kv 个 uv），
-// 因此同一笔画的各段（每段一个 quad）之间不会错位出缝。
-struct MosaicVertex {
-    float    x, y;            // 物理像素
-    float    u, v;            // 目标矩形内归一化位置（0..1）
-    float    lx, ly;          // 相对中心偏移（物理像素）
-    float    s0, s1, s2, s3;  // 源区域 uv 矩形 (u0, v0, u1, v1)
-    float    ku, kv;          // 块尺寸（uv 单位）
-    float    ax, ay;          // 胶囊线段端点 A（相对中心，物理像素）
-    float    bx, by;          // 胶囊线段端点 B
-    float    mr;              // 胶囊半径（物理像素）；<= 0 无遮罩
-    uint32_t color;           // R8G8B8A8 内存序（straight alpha）
-};  // 72B
-
 // 胶囊遮罩：把绘制限制在"线段 a→b + 半径 r"的范围内（圆头粗线）。
-// 截图工具的橡皮擦 / 马赛克涂抹笔画就是它：一根沿路径的圆头粗线。
+// 截图工具的橡皮擦涂抹笔画就是它：一根沿路径的圆头粗线。
 // a/b 为绝对 DIP（客户端坐标），r 为半径（DIP）；r <= 0 表示无遮罩。
 struct CapsuleMask {
     Vec2 a{};
@@ -272,15 +254,9 @@ public:
     // 图像四边形：把纹理的 srcUvRect 区域铺满 dipRect（DIP 坐标 + scale，与
     // FillRoundedRect 同语义）。srcUvRect 为空 → 整幅纹理（uv 0..1）。
     // mask 非空 → 胶囊遮罩：只画"线段 a→b + 半径 r"的范围（圆头粗线），
-    // 用于橡皮擦 / 马赛克的自由涂抹笔画。
+    // 用于橡皮擦的自由涂抹笔画。
     void AddImageQuad(uint32_t texture, const Rect& dipRect, Color color, float scale,
                       const Rect& srcUvRect = {}, const CapsuleMask& mask = {});
-    // 马赛克四边形：把纹理 srcUvRect 区域按 ku×kv（uv 单位）的块网格分块，
-    // 每块取块内 4×4 采样的平均色，铺满 dipRect。块网格全局对齐（源的固定
-    // 网格）→ 同一笔画的各段之间不错位。mask 同 AddImageQuad。
-    void AddMosaicQuad(uint32_t texture, const Rect& dipRect, const Rect& srcUvRect,
-                        float blockU, float blockV, Color color, float scale,
-                        const CapsuleMask& mask = {});
     // 渐变四边形：LUT 纹理（1D 色带）铺满 dipRect 并按圆角裁形。
     // dir = 渐变方向单位向量（DIP 坐标，已按 CSS 角度换算）；spread = 0 Pad / 1 Repeat /
     // 2 Reflect，编码进 resource 高 8 位，发射期选 sampler 地址模式。

@@ -47,7 +47,7 @@ public:
     uint32_t PixelHeight() const noexcept;
 
     // GPU 纹理 id（0 = 未加载）。供需要把本图像当纹理采样的场合使用
-    // （例如在同一张底图上做马赛克 / 橡皮擦：按源矩形贴回底图像素）。
+    // （例如在同一张底图上做橡皮擦：按源矩形贴回底图像素）。
     uint32_t TextureId() const noexcept;
     // 最近一次加载失败的原因（成功时为空）
     const String& LastError() const noexcept { return lastError_; }

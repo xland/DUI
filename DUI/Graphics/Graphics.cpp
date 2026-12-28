@@ -405,19 +405,17 @@ struct RegisteredProgram {
 };
 
 std::unique_ptr<RegisteredProgram> g_programs[kMaxPaintPrograms];
-ProgramId g_opProgram[7] = {kInvalidProgram, kInvalidProgram, kInvalidProgram,
-                            kInvalidProgram, kInvalidProgram, kInvalidProgram,
-                            kInvalidProgram};
+// 内建 op（Rect/Glyph/Shape/Image/Gradient/Poly）的 program 映射；下标 = PaintOp。
+ProgramId g_opProgram[kFirstPaintProgram] = {kInvalidProgram, kInvalidProgram, kInvalidProgram,
+                                             kInvalidProgram, kInvalidProgram, kInvalidProgram};
 uint32_t g_quadBytes[kMaxPaintPrograms] = {
     4 * sizeof(Vertex), 4 * sizeof(GlyphVertex), 4 * sizeof(ShapeVertex),
-    4 * sizeof(ImageVertex), 4 * sizeof(GradientVertex), 4 * sizeof(MosaicVertex),
-    4 * sizeof(PolyVertex),
+    4 * sizeof(ImageVertex), 4 * sizeof(GradientVertex), 4 * sizeof(PolyVertex),
 };
 UINT g_stride[kMaxPaintPrograms] = {
     static_cast<UINT>(sizeof(Vertex)), static_cast<UINT>(sizeof(GlyphVertex)),
     static_cast<UINT>(sizeof(ShapeVertex)), static_cast<UINT>(sizeof(ImageVertex)),
-    static_cast<UINT>(sizeof(GradientVertex)), static_cast<UINT>(sizeof(MosaicVertex)),
-    static_cast<UINT>(sizeof(PolyVertex)),
+    static_cast<UINT>(sizeof(GradientVertex)), static_cast<UINT>(sizeof(PolyVertex)),
 };
 
 size_t AttribBytes(AttribFormat f) noexcept {
@@ -454,10 +452,10 @@ const PaintProgramDesc* FindProgram(ProgramId id) noexcept {
     return nullptr;
 }
 
-// 指令 op → 实际使用的 program（动态 op 直接用 op，内建 3/5/6 走映射）
+// 指令 op → 实际使用的 program（动态 op 直接用 op，内建 Image/Poly 走映射）
 ProgramId ProgramOfOp(uint32_t op) noexcept {
     if (op >= kFirstPaintProgram) return FindProgram(op) != nullptr ? op : kInvalidProgram;
-    if (op < 7) return g_opProgram[op];
+    if (op < kFirstPaintProgram) return g_opProgram[op];
     return kInvalidProgram;
 }
 
@@ -469,7 +467,6 @@ Rect CommandBounds(const PaintCommand& c, const PaintState& st,
     float x0, y0, x1, y1;
     if (c.op == static_cast<uint32_t>(PaintOp::Rect) ||
         c.op == static_cast<uint32_t>(PaintOp::Image) ||
-        c.op == static_cast<uint32_t>(PaintOp::Mosaic) ||
         c.op == static_cast<uint32_t>(PaintOp::Gradient)) {
         x0 = (c.p[0] + st.originDipX) * scale;
         y0 = (c.p[1] + st.originDipY) * scale;
@@ -556,9 +553,8 @@ const PaintProgramDesc* GetPaintProgram(ProgramId id) noexcept {
 bool MapPaintOpToProgram(PaintOp op, ProgramId id, String& error) {
     const uint32_t raw = static_cast<uint32_t>(op);
     if (raw != static_cast<uint32_t>(PaintOp::Image) &&
-        raw != static_cast<uint32_t>(PaintOp::Mosaic) &&
         raw != static_cast<uint32_t>(PaintOp::Poly)) {
-        error = L"MapPaintOpToProgram: only Image/Mosaic/Poly can be mapped";
+        error = L"MapPaintOpToProgram: only Image/Poly can be mapped";
         return false;
     }
     if (FindProgram(id) == nullptr) {
@@ -570,11 +566,11 @@ bool MapPaintOpToProgram(PaintOp op, ProgramId id, String& error) {
 }
 
 // ---------------------------------------------------------------------------
-// 内建绘制程序（Image / Mosaic / Poly）
+// 内建绘制程序（Image / Poly）
 //
-// dui::Image 等 UI 元素和 Painter::AddImageQuad / AddMosaicQuad /
-// AddPolygon 仍发内建 op（3/5/6），但渲染期统一走运行时绘制程序管线；
-// 这里提供三个默认程序并自动映射，设备 Init 时自动启用。
+// dui::Image 等 UI 元素和 Painter::AddImageQuad / AddPolygon 仍发内建 op，
+// 但渲染期统一走运行时绘制程序管线；这里提供两个默认程序并自动映射，
+// 设备 Init 时自动启用。
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -640,81 +636,6 @@ float4 PSMain(PSIn i) : SV_Target {
     float4 t = g_tex.Sample(g_sampler, i.uv);   // BGRA8（straight alpha）
     float a = t.a * i.color.a * cov;
     return float4(t.rgb * i.color.rgb * a, a);   // straight → 预乘（ADR-013）
-}
-)";
-
-constexpr char kVSMosaicProg[] = R"(
-struct VSIn {
-    float2 pos   : POSITION;
-    float2 uv    : TEXCOORD0;
-    float2 local : TEXCOORD1;
-    float4 s     : TEXCOORD2;
-    float2 k     : TEXCOORD3;
-    float4 ab    : TEXCOORD4;
-    float  mr    : TEXCOORD5;
-    float4 color : COLOR;
-};
-struct VSOut {
-    float4 svpos : SV_Position;
-    float2 uv    : TEXCOORD0;
-    float2 local : TEXCOORD1;
-    float4 s     : TEXCOORD2;
-    float2 k     : TEXCOORD3;
-    float4 ab    : TEXCOORD4;
-    float  mr    : TEXCOORD5;
-    float4 color : COLOR;
-};
-cbuffer PerFrame : register(b0) {
-    float2 g_rtSize;
-}
-VSOut VSMain(VSIn i) {
-    VSOut o;
-    o.svpos = float4(i.pos.x / g_rtSize.x * 2.0 - 1.0,
-                     1.0 - i.pos.y / g_rtSize.y * 2.0, 0.0, 1.0);
-    o.uv = i.uv; o.local = i.local; o.s = i.s; o.k = i.k; o.ab = i.ab;
-    o.mr = i.mr; o.color = i.color;
-    return o;
-}
-)";
-
-constexpr char kPSMosaicProg[] = R"(
-Texture2D g_tex : register(t0);
-SamplerState g_sampler : register(s0);
-struct PSIn {
-    float4 svpos : SV_Position;
-    float2 uv    : TEXCOORD0;
-    float2 local : TEXCOORD1;
-    float4 s     : TEXCOORD2;
-    float2 k     : TEXCOORD3;
-    float4 ab    : TEXCOORD4;
-    float  mr    : TEXCOORD5;
-    float4 color : COLOR;
-};
-float sdSegment(float2 p, float2 a, float2 b) {
-    float2 pa = p - a, ba = b - a;
-    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-    return length(pa - ba * h);
-}
-float4 PSMain(PSIn i) : SV_Target {
-    float cov = UnitClipCoverage(i.svpos.xy);
-    if (i.mr > 0.0) {
-        float d = sdSegment(i.local, i.ab.xy, i.ab.zw) - i.mr;
-        cov *= 1.0 - smoothstep(-0.5, 0.5, d);
-    }
-    float2 src = float2(i.s.xy + i.uv.x * (i.s.z - i.s.x),
-                        i.s.y + i.uv.y * (i.s.w - i.s.y));
-    float2 ku = max(i.k, float2(1e-5, 1e-5));
-    float2 center = (floor(src / ku) + 0.5) * ku;   // 全局对齐块网格
-    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
-    for (int y = 0; y < 4; ++y) {
-        for (int x = 0; x < 4; ++x) {
-            float2 off = (float2((float)x, (float)y) + 0.5) / 4.0 - 0.5;
-            sum += g_tex.Sample(g_sampler, center + off * ku);
-        }
-    }
-    float4 t = sum / 16.0;
-    float a = t.a * i.color.a * cov;
-    return float4(t.rgb * i.color.rgb * a, a);
 }
 )";
 
@@ -829,32 +750,6 @@ void EmitImageQuad(const EmitContext& e) {
     }
 }
 
-void EmitMosaicQuad(const EmitContext& e) {
-    const PaintCommand& c = e.cmd;
-    const float s = e.scale;
-    const float x = (c.p[0] + e.state.originDipX) * s;
-    const float y = (c.p[1] + e.state.originDipY) * s;
-    const float w = c.p[2] * s, h = c.p[3] * s;
-    const float hw = w * 0.5f, hh = h * 0.5f;
-    const float cxDip = c.p[0] + c.p[2] * 0.5f;
-    const float cyDip = c.p[1] + c.p[3] * 0.5f;
-    const float cax = (c.p[10] - cxDip) * s, cay = (c.p[11] - cyDip) * s;
-    const float cbx = (c.p[12] - cxDip) * s, cby = (c.p[13] - cyDip) * s;
-    const float mr = c.p[14] * s;
-    MosaicVertex* v = reinterpret_cast<MosaicVertex*>(e.out);
-    for (int i = 0; i < 4; ++i) {
-        const Vec2 q = e.X(x + (kUnitSx[i] < 0.f ? 0.f : w),
-                           y + (kUnitSy[i] < 0.f ? 0.f : h));
-        v[i] = MosaicVertex{q.x, q.y,
-                            kUnitSx[i] < 0.f ? 0.f : 1.f,
-                            kUnitSy[i] < 0.f ? 0.f : 1.f,
-                            kUnitSx[i] * hw, kUnitSy[i] * hh,
-                            c.p[4], c.p[5], c.p[6], c.p[7],
-                            c.p[8], c.p[9],
-                            cax, cay, cbx, cby, mr, c.color};
-    }
-}
-
 void EmitPolyQuad(const EmitContext& e) {
     const PaintCommand& c = e.cmd;
     const int n = static_cast<int>(c.p[0] + 0.5f);
@@ -901,7 +796,6 @@ void AddAttrib(PaintProgramDesc& d, const char* sem, uint8_t index, AttribFormat
 }
 
 ProgramId g_builtinImage = kInvalidProgram;
-ProgramId g_builtinMosaic = kInvalidProgram;
 ProgramId g_builtinPoly = kInvalidProgram;
 
 void EnsureBuiltinPrograms() {
@@ -929,29 +823,6 @@ void EnsureBuiltinPrograms() {
         if (g_builtinImage != kInvalidProgram &&
             g_opProgram[static_cast<uint32_t>(PaintOp::Image)] == kInvalidProgram)
             MapPaintOpToProgram(PaintOp::Image, g_builtinImage, err);
-    }
-    {
-        PaintProgramDesc d;
-        d.name = "dui.mosaic";
-        d.stride = static_cast<uint32_t>(sizeof(MosaicVertex));
-        d.vs = kVSMosaicProg;
-        d.ps = kPSMosaicProg;
-        d.blend = ProgramBlend::Premultiplied;
-        d.sampler = ProgramSampler::LinearClamp;
-        d.usesTexture = true;
-        d.emit = &EmitMosaicQuad;
-        AddAttrib(d, "POSITION", 0, AttribFormat::Float2, offsetof(MosaicVertex, x));
-        AddAttrib(d, "TEXCOORD", 0, AttribFormat::Float2, offsetof(MosaicVertex, u));
-        AddAttrib(d, "TEXCOORD", 1, AttribFormat::Float2, offsetof(MosaicVertex, lx));
-        AddAttrib(d, "TEXCOORD", 2, AttribFormat::Float4, offsetof(MosaicVertex, s0));
-        AddAttrib(d, "TEXCOORD", 3, AttribFormat::Float2, offsetof(MosaicVertex, ku));
-        AddAttrib(d, "TEXCOORD", 4, AttribFormat::Float4, offsetof(MosaicVertex, ax));
-        AddAttrib(d, "TEXCOORD", 5, AttribFormat::Float, offsetof(MosaicVertex, mr));
-        AddAttrib(d, "COLOR", 0, AttribFormat::UByte4Norm, offsetof(MosaicVertex, color));
-        g_builtinMosaic = RegisterPaintProgram(d, err);
-        if (g_builtinMosaic != kInvalidProgram &&
-            g_opProgram[static_cast<uint32_t>(PaintOp::Mosaic)] == kInvalidProgram)
-            MapPaintOpToProgram(PaintOp::Mosaic, g_builtinMosaic, err);
     }
     {
         PaintProgramDesc d;
@@ -1075,25 +946,6 @@ void Painter::AddImageQuad(uint32_t texture, const Rect& dipRect, Color color, f
     c.p[8] = mask.a.x - originDipX_; c.p[9] = mask.a.y - originDipY_;
     c.p[10] = mask.b.x - originDipX_; c.p[11] = mask.b.y - originDipY_;
     c.p[12] = mask.r;
-}
-
-// 马赛克四边形：源区域（uv 矩形）按块网格分块，每块取块内 4×4 采样平均色，
-// 铺满 dipRect（DIP → 像素）。blockU/blockV = 块尺寸（uv 单位）—— 块网格
-// 全局对齐（边界落在源的固定网格上），同一笔画的各段之间不错位。
-void Painter::AddMosaicQuad(uint32_t texture, const Rect& dipRect, const Rect& srcUvRect,
-                            float blockU, float blockV, Color color, float,
-                            const CapsuleMask& mask) {
-    if (dipRect.w <= 0.f || dipRect.h <= 0.f) return;
-    if (blockU <= 0.f || blockV <= 0.f) return;
-    PaintCommand& c = NewCommand(PaintOp::Mosaic, texture, PackColor(color, opacity_));
-    c.p[0] = dipRect.x; c.p[1] = dipRect.y;
-    c.p[2] = dipRect.w; c.p[3] = dipRect.h;
-    c.p[4] = srcUvRect.x; c.p[5] = srcUvRect.y;
-    c.p[6] = srcUvRect.w; c.p[7] = srcUvRect.h;
-    c.p[8] = blockU; c.p[9] = blockV;
-    c.p[10] = mask.a.x - originDipX_; c.p[11] = mask.a.y - originDipY_;
-    c.p[12] = mask.b.x - originDipX_; c.p[13] = mask.b.y - originDipY_;
-    c.p[14] = mask.r;
 }
 
 void Painter::AddGradientQuad(uint32_t lutTexture, const Rect& dipRect,
@@ -1860,12 +1712,12 @@ bool Device::Init(HWND hwnd, bool transparent, String& error) {
         return false;
     }
 
-    // 内建绘制程序（Image/Mosaic/Poly）：注册并默认启用，UI 层的 dui::Image 等
+    // 内建绘制程序（Image/Poly）：注册并默认启用，UI 层的 dui::Image 等
     // 内建指令才有对应 shader 可画。
     EnsureBuiltinPrograms();
     {
-        const ProgramId builtins[3] = {g_builtinImage, g_builtinMosaic, g_builtinPoly};
-        for (int i = 0; i < 3; ++i) {
+        const ProgramId builtins[2] = {g_builtinImage, g_builtinPoly};
+        for (int i = 0; i < 2; ++i) {
             if (builtins[i] == kInvalidProgram) continue;
             String err;
             EnablePaintProgram(builtins[i], false, err);
@@ -1984,13 +1836,12 @@ bool Device::RenderToTarget(const DrawUnit* units, uint32_t unitCount, float sca
         const Painter& p = *units[u].painter;
         const Rect& unitClip = units[u].clipPx;
         for (const PaintCommand& c : p.Commands()) {
-            // 运行时程序：动态 op 直接用 id 查表；内建 3/5/6 走映射表（UI 层
+            // 运行时程序：动态 op 直接用 id 查表；内建 Image/Poly 走映射表（UI 层
             // dui::Image 等元素仍发内建指令）。未启用 → 跳过，且绝不编译 shader。
             const ProgramId pid = ProgramOfOp(c.op);
             const bool useProgram = pid != kInvalidProgram;
             const bool needsProgram = c.op >= kFirstPaintProgram ||
                 c.op == static_cast<uint32_t>(PaintOp::Image) ||
-                c.op == static_cast<uint32_t>(PaintOp::Mosaic) ||
                 c.op == static_cast<uint32_t>(PaintOp::Poly);
             if (needsProgram && (!useProgram || !HasPaintProgram(pid))) continue;
             const PaintState& st = p.States()[c.state];
@@ -2085,29 +1936,6 @@ bool Device::RenderToTarget(const DrawUnit* units, uint32_t unitCount, float sca
                                        kSy[i] < 0.f ? v0 : v0 + dv,
                                        kSx[i] * hw, kSy[i] * hh,
                                        cax, cay, cbx, cby, mr, c.color};
-                }
-            } else if (c.op == static_cast<uint32_t>(PaintOp::Mosaic)) {
-                // 位置 + 目标矩形内归一化位置 + 局部坐标 + 源 uv 矩形
-                // + 块尺寸（uv）+ 胶囊遮罩
-                const float x = (c.p[0] + st.originDipX) * scale;
-                const float y = (c.p[1] + st.originDipY) * scale;
-                const float w = c.p[2] * scale, h = c.p[3] * scale;
-                const float hw = w * 0.5f, hh = h * 0.5f;
-                const float cxDip = c.p[0] + c.p[2] * 0.5f;
-                const float cyDip = c.p[1] + c.p[3] * 0.5f;
-                const float cax = (c.p[10] - cxDip) * scale, cay = (c.p[11] - cyDip) * scale;
-                const float cbx = (c.p[12] - cxDip) * scale, cby = (c.p[13] - cyDip) * scale;
-                const float mr = c.p[14] * scale;
-                MosaicVertex* v = reinterpret_cast<MosaicVertex*>(out);
-                for (int i = 0; i < 4; ++i) {
-                    const Vec2 q = Xf(x + (kSx[i] < 0.f ? 0.f : w), y + (kSy[i] < 0.f ? 0.f : h));
-                    v[i] = MosaicVertex{q.x, q.y,
-                                        kSx[i] < 0.f ? 0.f : 1.f,
-                                        kSy[i] < 0.f ? 0.f : 1.f,
-                                        kSx[i] * hw, kSy[i] * hh,
-                                        c.p[4], c.p[5], c.p[6], c.p[7],
-                                        c.p[8], c.p[9],
-                                        cax, cay, cbx, cby, mr, c.color};
                 }
             } else if (c.op == static_cast<uint32_t>(PaintOp::Gradient)) {
                 const float x0 = SnapPx(static_cast<double>(c.p[0]) + st.originDipX, scale);
